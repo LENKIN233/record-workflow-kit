@@ -1,0 +1,44 @@
+{
+  "schema_version": 4,
+  "harness_version": "0.5.0",
+  "project": "样例记录项目结构化研究",
+  "target_institution_working_name": "示例研究机构",
+  "exam_cycle": {
+    "initial_exam_year": 2026,
+    "admission_year": 2027
+  },
+  "required_subjects": [
+    "模块甲",
+    "模块乙"
+  ],
+  "research_categories": [
+    "记录政策",
+    "实体与负责人",
+    "阶段一",
+    "阶段二",
+    "结果数据"
+  ],
+  "source_stale_after_days": 120,
+  "source_capture_max_bytes": 20971520,
+  "source_capture_timeout_seconds": 30,
+  "source_capture_private_host_allowlist": [],
+  "required_official_publishers": [
+    "示例研究机构",
+    "示例登记机构",
+    "示例公共登记处"
+  ],
+  "official_domain_suffixes": [
+    "example.net",
+    "example.org",
+    "registry.example.org"
+  ],
+  "adjacent_material_directories": [
+    "../模块甲",
+    "../模块乙"
+  ],
+  "created_at": "2026-07-24",
+  "timezone": "Asia/Shanghai",
+  "public_projection": {
+    "mode": "fixture"
+  }
+}

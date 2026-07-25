@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
+.coverage
+.coverage.*
+.hypothesis/
+.harness-migrations/
+.venv/
+coverage.xml
+htmlcov/
+.harness.lock
+*.tmp
+docs/generated/status.md

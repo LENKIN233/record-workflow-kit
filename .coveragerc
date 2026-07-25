@@ -1,0 +1,17 @@
+[run]
+branch = true
+source_pkgs =
+    harnesslib
+relative_files = true
+parallel = true
+patch =
+    subprocess
+data_file = .coverage
+omit =
+    */scripts/harnesslib/future.py
+
+[report]
+precision = 2
+show_missing = true
+skip_empty = true
+fail_under = 74
