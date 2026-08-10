@@ -1,6 +1,6 @@
 {
-  "schema_version": 4,
-  "harness_version": "0.5.0",
+  "schema_version": 5,
+  "harness_version": "0.6.0",
   "project": "样例记录项目结构化研究",
   "target_institution_working_name": "示例研究机构",
   "exam_cycle": {

@@ -31,7 +31,16 @@ from .commands.sources import (
     command_source_show,
     command_source_verify,
 )
-from .commands.study import command_study_log
+from .commands.study import (
+    command_learning_review_add,
+    command_recall_add,
+    command_retest_record,
+    command_study_attempt_add,
+    command_study_log,
+    command_study_run_add,
+    command_study_run_freeze,
+    command_study_status,
+)
 from .commands.tasks import (
     command_task_add,
     command_task_block,
@@ -44,7 +53,12 @@ from .commands.tasks import (
     command_task_show,
     command_task_start,
 )
-from .core import PRIORITY_ORDER, SOURCE_KINDS, HarnessError
+from .core import (
+    PRIORITY_ORDER,
+    SOURCE_KINDS,
+    HarnessError,
+    admission_monitoring_enabled,
+)
 
 
 class SubparserCollection(Protocol):
@@ -160,8 +174,12 @@ def add_task_commands(subparsers: SubparserCollection) -> None:
     task_criterion_pass.add_argument(
         "--evidence",
         action="append",
-        required=True,
         help="verified 来源编号或仓库相对文件路径，可重复传入",
+    )
+    task_criterion_pass.add_argument(
+        "--record-evidence",
+        action="append",
+        help="已冻结作答、已完成复测或闭卷回忆记录 ID，可重复传入",
     )
     task_criterion_pass.set_defaults(func=command_task_criterion_pass)
     task_criterion_reset = subparsers.add_parser(
@@ -191,9 +209,16 @@ def add_source_commands(subparsers: SubparserCollection) -> None:
         help="来源类型",
     )
     source_add.add_argument("--url", help="原始页面 URL")
-    source_add.add_argument("--local-path", help="本地文件的项目相对路径")
+    source_add.add_argument(
+        "--local-path",
+        help="仅 local 来源可用的本地文件项目相对路径",
+    )
     source_add.add_argument("--published", help="发布日期，YYYY-MM-DD")
-    source_add.add_argument("--year", type=int, help="适用适用年份")
+    source_add.add_argument(
+        "--year",
+        type=int,
+        help="适用招生年份，最多为当前目标招生年 + 1",
+    )
     source_add.add_argument("--checked", help="登记日期，默认为今天")
     source_add.add_argument("--claim", required=True, help="该来源支持的结论")
     source_add.set_defaults(func=command_source_add)
@@ -232,7 +257,12 @@ def add_source_commands(subparsers: SubparserCollection) -> None:
     source_verify = subparsers.add_parser("source-verify", help="核验已有来源")
     source_verify.add_argument("id", help="来源 ID")
     source_verify.add_argument("--publisher", required=True, help="确认后的发布主体")
-    source_verify.add_argument("--year", type=int, required=True, help="适用适用年份")
+    source_verify.add_argument(
+        "--year",
+        type=int,
+        required=True,
+        help="适用招生年份，最多为当前目标招生年 + 1",
+    )
     source_verify.add_argument("--published", help="发布日期，YYYY-MM-DD")
     source_verify.add_argument(
         "--publication-note",
@@ -261,6 +291,160 @@ def add_source_commands(subparsers: SubparserCollection) -> None:
     source_audit.set_defaults(func=command_source_audit)
 
 
+def add_admission_commands(subparsers: SubparserCollection) -> None:
+    if not admission_monitoring_enabled():
+        return
+    from .commands.admissions import (
+        command_admission_catalog_diff,
+        command_admission_monitor_year_rollover,
+        command_admission_monitor_record,
+        command_admission_monitor_status,
+        command_admission_year_rollover,
+        command_program_catalog_apply,
+        command_program_year_rollover,
+    )
+
+    monitor_status = subparsers.add_parser(
+        "admission-monitor-status",
+        help="显示年度正式招生材料监测、到期与批准状态",
+    )
+    monitor_status.add_argument(
+        "--as-of",
+        help="证据日期 YYYY-MM-DD，默认为今天",
+    )
+    monitor_status.set_defaults(func=command_admission_monitor_status)
+
+    monitor_rollover = subparsers.add_parser(
+        "admission-monitor-year-rollover",
+        help="分步恢复：校验候选 JSON 并原子转入 config 年度 monitor",
+    )
+    monitor_rollover.add_argument(
+        "--to-year",
+        type=int,
+        required=True,
+        help="必须与 config exam_cycle.admission_year 一致",
+    )
+    monitor_rollover.add_argument(
+        "--candidate",
+        required=True,
+        help="仓库内已完整记录新年度首批检查的 JSON 文件",
+    )
+    monitor_rollover.set_defaults(
+        func=command_admission_monitor_year_rollover
+    )
+
+    annual_rollover = subparsers.add_parser(
+        "admission-year-rollover",
+        help="事务性同步轮转 config、monitor 归档与专业投影",
+    )
+    annual_rollover.add_argument(
+        "--to-year",
+        type=int,
+        required=True,
+        help="只能是当前 config 目标年度的下一年",
+    )
+    annual_rollover.add_argument(
+        "--candidate",
+        required=True,
+        help="仓库内已完整记录新年度首批检查的 monitor JSON",
+    )
+    annual_rollover.set_defaults(func=command_admission_year_rollover)
+
+    monitor_record = subparsers.add_parser(
+        "admission-monitor-record",
+        help="向正式招生材料 monitor 追加不可变核验事件",
+    )
+    monitor_record.add_argument("monitor_id", help="AMON-ID")
+    monitor_record.add_argument("--checked-on", required=True, help="核验日期")
+    monitor_record.add_argument(
+        "--outcome",
+        choices=(
+            "not_published",
+            "unchanged",
+            "published",
+            "changed",
+            "withdrawn",
+            "conflict",
+        ),
+        required=True,
+        help="核验结果",
+    )
+    monitor_record.add_argument(
+        "--observed-source",
+        action="append",
+        required=True,
+        help="本次新抓取并核验的官方 SRC-ID，可重复传入",
+    )
+    monitor_record.add_argument(
+        "--material-source",
+        help=(
+            "published/changed 以及 program_catalog unchanged 对应的"
+            "目标年度正式材料 SRC-ID"
+        ),
+    )
+    monitor_record.add_argument(
+        "--semantic-fingerprint",
+        required=True,
+        help=(
+            "64 位小写十六进制指纹；目录为规范化语义指纹，"
+            "其他材料为观察快照 SHA-256 排序多重集指纹"
+        ),
+    )
+    monitor_record.add_argument(
+        "--next-check-on",
+        required=True,
+        help="独立确定的下次核验日期 YYYY-MM-DD",
+    )
+    monitor_record.add_argument("--note", required=True, help="结论与边界说明")
+    monitor_record.set_defaults(func=command_admission_monitor_record)
+
+    catalog_diff = subparsers.add_parser(
+        "admission-catalog-diff",
+        help="解析两个官方目录快照并输出七类确定性字段差分 JSON",
+    )
+    catalog_diff.add_argument(
+        "--before-source",
+        required=True,
+        help="基线正式目录 SRC-ID",
+    )
+    catalog_diff.add_argument(
+        "--after-source",
+        required=True,
+        help="候选正式目录 SRC-ID",
+    )
+    catalog_diff.set_defaults(func=command_admission_catalog_diff)
+
+    catalog_apply = subparsers.add_parser(
+        "program-catalog-apply",
+        help="从 monitor 批准的目标年度正式目录原子生成专业记录",
+    )
+    catalog_apply.add_argument(
+        "--reinstate",
+        action="append",
+        default=[],
+        help="明确允许从 withdrawn 恢复的专业代码，可重复传入",
+    )
+    catalog_apply.add_argument(
+        "--retire",
+        action="append",
+        default=[],
+        help="明确确认目录移除，格式 CODE=撤销原因，可重复传入",
+    )
+    catalog_apply.set_defaults(func=command_program_catalog_apply)
+
+    year_rollover = subparsers.add_parser(
+        "program-year-rollover",
+        help="分步恢复：将专业投影原子转入 config 年度",
+    )
+    year_rollover.add_argument(
+        "--to-year",
+        type=int,
+        required=True,
+        help="必须与 config exam_cycle.admission_year 一致",
+    )
+    year_rollover.set_defaults(func=command_program_year_rollover)
+
+
 def add_study_and_program_commands(
     subparsers: SubparserCollection,
 ) -> None:
@@ -271,6 +455,251 @@ def add_study_and_program_commands(
     study_log.add_argument("--note", help="补充说明")
     study_log.add_argument("--date", help="日期，默认为今天")
     study_log.set_defaults(func=command_study_log)
+
+    study_run_add = subparsers.add_parser(
+        "study-run-add",
+        help="创建一组待录入并最终冻结的作答运行",
+    )
+    study_run_add.add_argument("--subject-code", required=True, help="科目代码")
+    study_run_add.add_argument("--material-id", required=True, help="已登记材料 SRC-ID")
+    study_run_add.add_argument(
+        "--run-kind",
+        choices=("diagnostic", "full_paper", "practice"),
+        required=True,
+        help="运行类型",
+    )
+    study_run_add.add_argument("--started-at", required=True, help="ISO 8601 开始时间")
+    study_run_add.add_argument("--ended-at", required=True, help="ISO 8601 结束时间")
+    study_run_add.add_argument(
+        "--planned-seconds",
+        type=int,
+        required=True,
+        help="计划时长（秒）",
+    )
+    study_run_add.add_argument(
+        "--continuous",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="是否为连续运行",
+    )
+    study_run_add.add_argument(
+        "--resource-mode",
+        choices=("closed_book", "open_book", "mixed"),
+        required=True,
+        help="整组资源模式",
+    )
+    study_run_add.add_argument(
+        "--prior-exposure",
+        choices=("none", "partial", "full", "unknown"),
+        required=True,
+        help="运行前答案或既有书写暴露",
+    )
+    study_run_add.add_argument("--exposure-note", help="暴露说明")
+    study_run_add.add_argument(
+        "--required-question",
+        action="append",
+        required=True,
+        help="必答稳定题号，可重复传入",
+    )
+    study_run_add.add_argument(
+        "--choice-question",
+        action="append",
+        help="同一选答组候选题号，可重复传入",
+    )
+    study_run_add.add_argument(
+        "--chosen-question",
+        help="本次实际选择的一个选答题号",
+    )
+    study_run_add.set_defaults(func=command_study_run_add)
+
+    study_attempt_add = subparsers.add_parser(
+        "study-attempt-add",
+        help="向尚未冻结的运行追加一次逐题作答",
+    )
+    study_attempt_add.add_argument("run_id", help="RUN-ID")
+    study_attempt_add.add_argument("--question-id", required=True, help="稳定题号")
+    study_attempt_add.add_argument(
+        "--attempt-kind",
+        choices=("initial", "practice", "open_book_correction"),
+        required=True,
+        help="作答类型",
+    )
+    study_attempt_add.add_argument("--started-at", required=True, help="ISO 8601 开始时间")
+    study_attempt_add.add_argument("--ended-at", required=True, help="ISO 8601 结束时间")
+    study_attempt_add.add_argument("--paused-seconds", type=int, default=0, help="中断秒数")
+    study_attempt_add.add_argument("--net-seconds", type=int, required=True, help="净用时秒数")
+    study_attempt_add.add_argument(
+        "--resource-mode",
+        choices=("closed_book", "open_book", "mixed"),
+        required=True,
+        help="本题资源模式",
+    )
+    study_attempt_add.add_argument(
+        "--answer-exposure",
+        choices=("none", "prior", "during", "unknown"),
+        required=True,
+        help="本题答案/提示暴露",
+    )
+    study_attempt_add.add_argument("--exposure-note", help="暴露说明")
+    study_attempt_add.add_argument(
+        "--level",
+        choices=("L0", "L1", "L2", "L3", "L4"),
+        required=True,
+        help="自评完成度",
+    )
+    study_attempt_add.add_argument(
+        "--primary-error",
+        choices=("K", "C", "M", "A", "P", "T"),
+        help="L0—L3 首因",
+    )
+    study_attempt_add.add_argument(
+        "--secondary-error",
+        choices=("K", "C", "M", "A", "P", "T"),
+        help="可选次因",
+    )
+    study_attempt_add.add_argument("--breakpoint", help="最早关键断点")
+    study_attempt_add.add_argument("--next-action", required=True, help="下一步最小动作")
+    study_attempt_add.add_argument(
+        "--atom-evidence",
+        action="append",
+        required=True,
+        help="ATOM-ID@本次实际覆盖范围，可重复传入",
+    )
+    study_attempt_add.set_defaults(func=command_study_attempt_add)
+
+    study_run_freeze = subparsers.add_parser(
+        "study-run-freeze",
+        help="校验固定分母并自动冻结 D+1/D+3/D+7 周期",
+    )
+    study_run_freeze.add_argument("run_id", help="RUN-ID")
+    study_run_freeze.add_argument(
+        "--backfill-reason",
+        help="非 D0 当日录入时必填的回填原因",
+    )
+    study_run_freeze.set_defaults(func=command_study_run_freeze)
+
+    retest_record = subparsers.add_parser(
+        "retest-record",
+        help="追加到期复测 completed 或 missing 结果",
+    )
+    retest_record.add_argument("cycle_id", help="CYC-ID")
+    retest_record.add_argument(
+        "--stage",
+        choices=("D+1", "D+3", "D+7"),
+        required=True,
+        help="冻结阶段",
+    )
+    retest_record.add_argument(
+        "--outcome",
+        choices=("completed", "missing"),
+        required=True,
+        help="结果类型",
+    )
+    retest_record.add_argument("--started-at", help="completed 的 ISO 8601 开始时间")
+    retest_record.add_argument("--ended-at", help="completed 的 ISO 8601 结束时间")
+    retest_record.add_argument("--paused-seconds", type=int, help="中断秒数")
+    retest_record.add_argument("--net-seconds", type=int, help="净用时秒数")
+    retest_record.add_argument(
+        "--resource-mode",
+        choices=("closed_book", "open_book", "mixed"),
+        help="completed 的资源模式",
+    )
+    retest_record.add_argument(
+        "--answer-exposure",
+        choices=("none", "prior", "during", "unknown"),
+        help="completed 的答案/提示暴露",
+    )
+    retest_record.add_argument("--exposure-note", help="暴露说明")
+    retest_record.add_argument(
+        "--level",
+        choices=("L0", "L1", "L2", "L3", "L4"),
+        help="completed 的 L 等级",
+    )
+    retest_record.add_argument(
+        "--primary-error",
+        choices=("K", "C", "M", "A", "P", "T"),
+        help="L0—L3 首因",
+    )
+    retest_record.add_argument(
+        "--secondary-error",
+        choices=("K", "C", "M", "A", "P", "T"),
+        help="可选次因",
+    )
+    retest_record.add_argument("--breakpoint", help="最早关键断点")
+    retest_record.add_argument("--next-action", help="下一步最小动作")
+    retest_record.add_argument(
+        "--atom-evidence",
+        action="append",
+        help="ATOM-ID@本次实际覆盖范围，可重复传入",
+    )
+    retest_record.set_defaults(func=command_retest_record)
+
+    recall_add = subparsers.add_parser(
+        "recall-add",
+        help="记录可派生 R 状态的定义/定理条件闭卷回忆",
+    )
+    recall_add.add_argument("--subject-code", required=True, help="科目代码")
+    recall_add.add_argument("--material-id", required=True, help="已登记材料 SRC-ID")
+    recall_add.add_argument("--prompt-id", required=True, help="稳定回忆提示 ID")
+    recall_add.add_argument("--date", help="日期，默认为今天")
+    recall_add.add_argument(
+        "--resource-mode",
+        choices=("closed_book", "open_book", "mixed"),
+        required=True,
+        help="资源模式",
+    )
+    recall_add.add_argument(
+        "--answer-exposure",
+        choices=("none", "prior", "during", "unknown"),
+        required=True,
+        help="答案/提示暴露",
+    )
+    recall_add.add_argument("--exposure-note", help="暴露说明")
+    recall_add.add_argument(
+        "--result",
+        choices=("complete", "partial"),
+        required=True,
+        help="是否完整写出主要定义、对象和条件",
+    )
+    recall_add.add_argument(
+        "--atom-evidence",
+        action="append",
+        required=True,
+        help="ATOM-ID@本次实际覆盖范围，可重复传入",
+    )
+    recall_add.add_argument("--next-action", required=True, help="下一步最小动作")
+    recall_add.set_defaults(func=command_recall_add)
+
+    learning_review_add = subparsers.add_parser(
+        "learning-review-add",
+        help="为 ATT 或 completed RET 追加不可变交叉核验事件",
+    )
+    learning_review_add.add_argument("target_record_id", help="ATT-ID 或 completed RET-ID")
+    learning_review_add.add_argument(
+        "--status",
+        choices=("corroborated", "contradicted"),
+        required=True,
+        help="核验结论",
+    )
+    learning_review_add.add_argument(
+        "--method",
+        choices=("independent_rework", "reference", "official"),
+        required=True,
+        help="核验方法",
+    )
+    learning_review_add.add_argument("--source-id", help="reference/official 所用 SRC-ID")
+    learning_review_add.add_argument("--reviewed-at", required=True, help="ISO 8601 核验时间")
+    learning_review_add.add_argument("--note", required=True, help="核验结论和边界")
+    learning_review_add.set_defaults(func=command_learning_review_add)
+
+    study_status = subparsers.add_parser(
+        "study-status",
+        help="按显式日期显示 N/R/E/S、复测与错因原始计数",
+    )
+    study_status.add_argument("--subject-code", help="只显示一个科目代码")
+    study_status.add_argument("--as-of", help="YYYY-MM-DD，默认为今天")
+    study_status.set_defaults(func=command_study_status)
+
     def add_program_fields(program_parser: argparse.ArgumentParser) -> None:
         program_parser.add_argument("--code", required=True, help="实体代码")
         program_parser.add_argument("--name", required=True, help="实体名称")
@@ -295,7 +724,7 @@ def add_study_and_program_commands(
             "--year",
             type=int,
             required=True,
-            help="适用适用年份",
+            help="适用招生年份",
         )
         program_parser.add_argument(
             "--evidence",
@@ -330,7 +759,7 @@ def add_study_and_program_commands(
         "--year",
         type=int,
         required=True,
-        help="适用适用年份",
+        help="适用招生年份",
     )
     program_retire.add_argument(
         "--evidence",
@@ -367,13 +796,14 @@ def build_parser() -> argparse.ArgumentParser:
     add_project_commands(subparsers)
     add_task_commands(subparsers)
     add_source_commands(subparsers)
+    add_admission_commands(subparsers)
     add_study_and_program_commands(subparsers)
     return parser
 
 
 def main() -> int:
-    args = build_parser().parse_args()
     try:
+        args = build_parser().parse_args()
         args.func(args)
     except HarnessError as exc:
         print(f"错误：{exc}", file=sys.stderr)

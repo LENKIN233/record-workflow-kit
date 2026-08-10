@@ -5,9 +5,7 @@ import argparse
 from pathlib import Path
 
 from harnesslib.core import ROOT, HarnessError
-from harnesslib.domain import write_status_report
-from harnesslib.migrations import run_v3_to_v4
-from harnesslib.validation import collect_validation_errors
+from harnesslib.migrations import minimum_v4_validation_errors, run_v3_to_v4
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,11 +38,8 @@ def main() -> int:
             ROOT,
             evidence_map_path=args.evidence_map,
             redirect_chain_map_path=args.redirect_chain_map,
-            validate_target=lambda: collect_validation_errors(
-                check_report=False,
-                profile="remote",
-            ),
-            finalize=write_status_report,
+            validate_target=lambda: minimum_v4_validation_errors(ROOT),
+            finalize=lambda: None,
         )
         if outcome == "already_v4":
             print("数据已经是 schema v4，无需迁移。")
@@ -53,7 +48,10 @@ def main() -> int:
             print("v3→v4 迁移此前已完成；状态报告已刷新。")
             return 0
         action = "完成" if outcome == "prepared_and_applied" else "续跑完成"
-        print(f"v3→v4 迁移{action}，数据与状态报告均已校验。")
+        print(
+            f"v3→v4 迁移{action}，中间 schema 已校验；"
+            "请继续运行 scripts/migrate_v4_to_v5.py。"
+        )
         return 0
     except HarnessError as exc:
         print(f"错误：{exc}")

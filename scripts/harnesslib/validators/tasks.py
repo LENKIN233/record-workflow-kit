@@ -18,8 +18,10 @@ from ..core import (
 )
 from ..domain import (
     criterion_evidence,
+    criterion_record_evidence,
     evidence_error,
     evidence_policy_errors,
+    record_evidence_error,
     unresolved_blockers,
 )
 from .common import validate_exact_keys
@@ -48,6 +50,7 @@ CRITERION_FIELDS = frozenset(
         "description",
         "status",
         "evidence",
+        "record_evidence",
         "passed_at",
     }
 )
@@ -56,10 +59,12 @@ CRITERION_FIELDS = frozenset(
 def task_validation_errors(
     tasks: Any,
     source_map: dict[str, dict[str, Any]],
+    learning_record_map: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     if not isinstance(tasks, list):
         return ["data/tasks.jsonl 顶层必须是数组"]
     errors: list[str] = []
+    learning_record_map = learning_record_map or {}
     current_time = now()
     task_map = {
         task["id"]: task
@@ -159,20 +164,43 @@ def task_validation_errors(
             ):
                 errors.append(f"{identifier} {criterion_id} evidence 必须是字符串数组")
                 evidence = []
+            record_evidence = criterion.get("record_evidence")
+            if not isinstance(record_evidence, list) or not all(
+                isinstance(item, str) and item.strip()
+                for item in record_evidence
+            ):
+                errors.append(
+                    f"{identifier} {criterion_id} "
+                    "record_evidence 必须是字符串数组"
+                )
+                record_evidence = []
+            if len(evidence) != len(set(evidence)):
+                errors.append(
+                    f"{identifier} {criterion_id} evidence 存在重复项"
+                )
+            if len(record_evidence) != len(set(record_evidence)):
+                errors.append(
+                    f"{identifier} {criterion_id} record_evidence 存在重复项"
+                )
             passed_at = criterion.get("passed_at")
             if criterion_status == "pending":
                 if evidence:
                     errors.append(
                         f"{identifier} {criterion_id} pending 状态不应有 evidence"
                     )
+                if record_evidence:
+                    errors.append(
+                        f"{identifier} {criterion_id} pending 状态不应有 "
+                        "record_evidence"
+                    )
                 if passed_at:
                     errors.append(
                         f"{identifier} {criterion_id} pending 状态不应有 passed_at"
                     )
             elif criterion_status == "passed":
-                if not evidence:
+                if not evidence and not record_evidence:
                     errors.append(
-                        f"{identifier} {criterion_id} passed 状态缺少 evidence"
+                        f"{identifier} {criterion_id} passed 状态缺少证据"
                     )
                 if not passed_at:
                     errors.append(
@@ -194,6 +222,12 @@ def task_validation_errors(
                 for item in evidence:
                     if error := evidence_error(
                         item, source_map, require_verified_source=True
+                    ):
+                        errors.append(f"{identifier} {criterion_id} {error}")
+                for item in record_evidence:
+                    if error := record_evidence_error(
+                        item,
+                        learning_record_map,
                     ):
                         errors.append(f"{identifier} {criterion_id} {error}")
         if len(criterion_ids) != len(set(criterion_ids)):
@@ -291,6 +325,9 @@ def task_validation_errors(
         )
         if task.get("evidence") != derived_evidence:
             errors.append(f"{identifier} 顶层 evidence 与验收条件证据不一致")
+        derived_record_evidence = criterion_record_evidence(
+            {"acceptance_criteria": criteria}
+        )
 
         status = task.get("status")
         if status == "pending":
@@ -329,8 +366,8 @@ def task_validation_errors(
                 errors.append(f"{identifier} done 状态缺少 started_at")
             if not task.get("completed_at"):
                 errors.append(f"{identifier} done 状态缺少 completed_at")
-            if not task.get("evidence"):
-                errors.append(f"{identifier} done 状态缺少 evidence")
+            if not task.get("evidence") and not derived_record_evidence:
+                errors.append(f"{identifier} done 状态缺少证据")
             if task.get("block_reason"):
                 errors.append(f"{identifier} done 状态不应有 block_reason")
             if any(
@@ -342,6 +379,12 @@ def task_validation_errors(
             for evidence in task_evidence:
                 if error := evidence_error(
                     evidence, source_map, require_verified_source=True
+                ):
+                    errors.append(f"{identifier} {error}")
+            for evidence in derived_record_evidence:
+                if error := record_evidence_error(
+                    evidence,
+                    learning_record_map,
                 ):
                     errors.append(f"{identifier} {error}")
             for error in evidence_policy_errors(

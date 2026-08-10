@@ -8,6 +8,7 @@ from ..core import (
     SOURCES_PATH,
     SOURCE_ID_PATTERN,
     HarnessError,
+    admission_monitoring_enabled,
     file_lock,
     format_table,
     load_json,
@@ -17,8 +18,13 @@ from ..core import (
     required_text,
     write_json,
 )
-from ..domain import write_status_report
-from ..validation import program_validation_errors, source_validation_errors
+from ..domain import refresh_status_after_commit
+from ..validation import (
+    load_admission_catalog_context,
+    program_lifecycle_monitoring_errors,
+    program_validation_errors,
+    source_validation_errors,
+)
 
 
 def parse_exam_subject(raw: str) -> dict[str, str]:
@@ -118,6 +124,11 @@ def build_program_record(
         raise HarnessError(
             f"--year 不能晚于目标适用年份 {target_year}"
         )
+    if args.year == target_year and admission_monitoring_enabled(config):
+        raise HarnessError(
+            f"{target_year} 目标年度实体只能通过 "
+            "program-catalog-apply 从 monitor 批准的正式目录生成"
+        )
     if args.year <= 0:
         raise HarnessError("--year 必须为正整数")
     directions = list(
@@ -158,6 +169,36 @@ def validated_source_map() -> dict[str, dict[str, object]]:
         for source in sources
         if isinstance(source.get("id"), str)
     }
+
+
+def validate_program_candidate(
+    candidate: dict[str, object],
+    source_map: dict[str, dict[str, object]],
+) -> list[str]:
+    if not admission_monitoring_enabled():
+        return program_validation_errors(candidate, source_map)
+    (
+        monitoring,
+        approved_source_id,
+        approved_catalog,
+        context_errors,
+    ) = load_admission_catalog_context(source_map, as_of=now().date())
+    return [
+        *context_errors,
+        *program_lifecycle_monitoring_errors(
+            candidate,
+            monitoring,
+            source_map,
+        ),
+        *program_validation_errors(
+            candidate,
+            source_map,
+            approved_catalog_source_id=approved_source_id,
+            approved_catalog=approved_catalog,
+            require_catalog_gate=True,
+            require_lifecycle_gate=True,
+        ),
+    ]
 
 
 def program_index(
@@ -225,11 +266,11 @@ def command_program_add(args: argparse.Namespace) -> None:
             "last_verified_at": timestamp,
             "programs": [*programs.get("programs", []), record],
         }
-        errors = program_validation_errors(candidate, source_map)
+        errors = validate_program_candidate(candidate, source_map)
         if errors:
             raise HarnessError("；".join(errors))
         write_json(PROGRAMS_PATH, candidate)
-        write_status_report()
+        refresh_status_after_commit("专业登记")
     print(
         f"已录入实体 {record['code']} {record['name']} "
         f"（{record['applicable_year']} / {record['verification_status']}）"
@@ -255,11 +296,11 @@ def command_program_update(args: argparse.Namespace) -> None:
             "programs": updated_records,
         }
         source_map = validated_source_map()
-        errors = program_validation_errors(candidate, source_map)
+        errors = validate_program_candidate(candidate, source_map)
         if errors:
             raise HarnessError("；".join(errors))
         write_json(PROGRAMS_PATH, candidate)
-        write_status_report()
+        refresh_status_after_commit("专业更新")
     print(
         f"已更新实体 {record['code']} {record['name']} "
         f"（{record['applicable_year']} / {record['verification_status']}）"
@@ -277,6 +318,15 @@ def command_program_retire(args: argparse.Namespace) -> None:
         if existing.get("verification_status") == "withdrawn":
             raise HarnessError(f"实体 {args.code} / {args.year} 已是 withdrawn")
         source_map = validated_source_map()
+        if (
+            args.year
+            == int(project_config()["exam_cycle"]["admission_year"])
+            and admission_monitoring_enabled()
+        ):
+            raise HarnessError(
+                "目标年度撤销必须与其余目录字段同事务更新；请使用 "
+                f"program-catalog-apply --retire {args.code}=撤销原因"
+            )
         retirement_evidence = validated_retirement_evidence(
             args.evidence,
             args.year,
@@ -305,11 +355,11 @@ def command_program_retire(args: argparse.Namespace) -> None:
             "last_verified_at": timestamp,
             "programs": updated_records,
         }
-        errors = program_validation_errors(candidate, source_map)
+        errors = validate_program_candidate(candidate, source_map)
         if errors:
             raise HarnessError("；".join(errors))
         write_json(PROGRAMS_PATH, candidate)
-        write_status_report()
+        refresh_status_after_commit("专业撤销")
     print(
         f"已撤销实体 {retired['code']} {retired['name']} "
         f"（{retired['applicable_year']}）：{reason}"

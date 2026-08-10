@@ -1,5 +1,5 @@
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "admission_year": 2027,
   "institution_code": null,
   "institution_name": "示例研究机构",
@@ -9,5 +9,12 @@
     "仅收录经官方记录目录核验的实体。",
     "2027 年正式目录发布前，可录入旧年度基线，但必须在 applicable_year 中标明。",
     "官方目录移除实体时保留 withdrawn 记录、撤销原因和同年度官方来源。"
-  ]
+  ],
+  "admission_lifecycle": {
+    "artifact_schema_version": 1,
+    "batch_count": 0,
+    "last_batch_id": null,
+    "head_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "batches": []
+  }
 }

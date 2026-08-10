@@ -1,10 +1,12 @@
 import ast
+import argparse
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
@@ -16,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS_PATH))
 
 from harnesslib import capture, core, domain, validation
 from harnesslib.capture import file_content_metadata, snapshot_extension
+from harnesslib.commands import sources as source_commands
 from harnesslib.commands.programs import validated_retirement_evidence
 
 
@@ -70,6 +73,7 @@ def criterion_record(**overrides):
         "description": "结果可验证",
         "status": "pending",
         "evidence": [],
+        "record_evidence": [],
         "passed_at": None,
     }
     record.update(overrides)
@@ -146,7 +150,7 @@ def source_record(**overrides):
 def program_record(**overrides):
     config = core.project_config()
     record = {
-        "code": "070101",
+        "code": "990101",
         "name": "基础模块",
         "institution": config["target_institution_working_name"],
         "research_directions": ["方向甲"],
@@ -183,38 +187,64 @@ def programs_data(*programs):
         default=None,
     )
     return {
-        "schema_version": 4,
+        "schema_version": core.SCHEMA_VERSION,
         "admission_year": 2027,
         "institution_code": None,
         "institution_name": core.project_config()[
             "target_institution_working_name"
         ],
         "last_verified_at": latest,
+        "admission_lifecycle": {
+            "artifact_schema_version": 1,
+            "batch_count": 0,
+            "last_batch_id": None,
+            "head_digest": "0" * 64,
+            "batches": [],
+        },
         "programs": list(programs),
         "notes": [],
     }
 
 
 class HarnessTests(unittest.TestCase):
+    def test_authority_report_refresh_failure_is_commit_safe(self):
+        stderr = io.StringIO()
+        with mock.patch.object(
+            domain,
+            "write_status_report",
+            side_effect=OSError("合成报告失败"),
+        ), redirect_stderr(stderr):
+            domain.refresh_status_after_commit("权威数据变更")
+
+        self.assertIn("已提交", stderr.getvalue())
+        self.assertIn("运行 report", stderr.getvalue())
+
     def test_internal_dependency_direction(self):
         package = SCRIPTS_PATH / "harnesslib"
         allowed = {
-            "core.py": set(),
+            "core.py": {"secondary_platforms"},
             "capture.py": {"core"},
-            "domain.py": {"core"},
+            "learning.py": set(),
+            "domain.py": {"core", "learning", "validators.admissions"},
+            "migration_v5.py": {"core", "validators.admissions"},
             "migrations.py": {"core"},
             "validation.py": {
+                "admissions",
                 "core",
                 "domain",
+                "validators.admissions",
                 "validators.common",
                 "validators.config",
+                "validators.learning",
                 "validators.programs",
                 "validators.repository",
                 "validators.sources",
                 "validators.study",
+                "validators.syllabus",
                 "validators.tasks",
             },
             "cli.py": {
+                "commands.admissions",
                 "commands.programs",
                 "commands.project",
                 "commands.sources",
@@ -237,7 +267,13 @@ class HarnessTests(unittest.TestCase):
                 set(),
                 f"{filename} 出现反向或未知内部依赖",
             )
-        command_allowed = {"capture", "core", "domain", "validation"}
+        command_allowed = {
+            "admissions",
+            "capture",
+            "core",
+            "domain",
+            "validation",
+        }
         for path in (package / "commands").glob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             imported = {
@@ -269,7 +305,12 @@ class HarnessTests(unittest.TestCase):
             )
 
     def test_next_id_skips_unrelated_ids(self):
-        records = [{"id": "TASK-0002"}, {"id": "SRC-9999"}, {"id": "TASK-x"}]
+        records = [
+            {"id": "TASK-0002"},
+            {"id": "SRC-9999"},
+            {"id": "TASK-x"},
+            {"id": f"TASK-{'9' * 5000}"},
+        ]
         self.assertEqual(core.next_id(records, "TASK"), "TASK-0003")
 
     def test_slugify_preserves_chinese(self):
@@ -285,6 +326,44 @@ class HarnessTests(unittest.TestCase):
                 "https://user:secret@records.example.org/source"
             )
 
+    def test_url_validation_rejects_query_and_fragment_credentials(self):
+        credential_urls = {
+            (
+                "https://records.example.org/source"
+                "?year=2027&access_token=LEAK_QUERY_123"
+            ): ("query", "access_token", "LEAK_QUERY_123"),
+            (
+                "https://records.example.org/source"
+                "#route=detail&refreshToken=LEAK_FRAGMENT_123"
+            ): ("fragment", "refreshToken", "LEAK_FRAGMENT_123"),
+        }
+        for url, (component, key, secret) in credential_urls.items():
+            with self.subTest(url=url):
+                with self.assertRaises(core.HarnessError) as raised:
+                    core.validate_url(url)
+                message = str(raised.exception)
+                self.assertIn(component, message)
+                self.assertIn(key, message)
+                self.assertNotIn(secret, message)
+
+    def test_malformed_url_does_not_echo_credential_value(self):
+        secret = "LEAK_BAD_PORT_123"
+        with self.assertRaises(core.HarnessError) as raised:
+            core.validate_url(
+                "https://records.example.org:bad/source"
+                f"?access_token={secret}"
+            )
+        message = str(raised.exception)
+        self.assertIn("access_token", message)
+        self.assertNotIn(secret, message)
+
+    def test_url_validation_preserves_benign_query_and_fragment(self):
+        core.validate_url(
+            "https://records.example.org/source"
+            "?year=2027&source=archive&secretariat=public"
+            "#section=admission&topic=tokenomics"
+        )
+
     def test_url_validation_rejects_malformed_hosts_and_ports(self):
         invalid_urls = [
             "https://records.example.org:bad/source",
@@ -296,6 +375,177 @@ class HarnessTests(unittest.TestCase):
             with self.subTest(url=url):
                 with self.assertRaises(core.HarnessError):
                     core.validate_url(url)
+
+    def test_secondary_url_validation_accepts_stable_content_urls(self):
+        valid_urls = (
+            "https://example.com/public/post?id=42&ref=archive",
+            (
+                "https://example.com/public/post?secretariat=public"
+                "&support_ticket_count=3&tokenomics=article"
+            ),
+            "https://8.8.8.8/public/post",
+        )
+        for url in valid_urls:
+            with self.subTest(url=url):
+                core.validate_secondary_url(url)
+
+    def test_secondary_url_validation_works_without_optional_extension(self):
+        with mock.patch.dict(
+            sys.modules,
+            {"harnesslib.secondary_platforms": None},
+        ):
+            core.validate_secondary_url(
+                "https://example.com/public/post?id=42&ref=archive"
+            )
+            with self.assertRaisesRegex(core.HarnessError, "share_token"):
+                core.validate_secondary_url(
+                    "https://example.com/public/post?share_token=secret"
+                )
+
+    def test_secondary_url_validation_rejects_unstable_or_sensitive_urls(self):
+        invalid_urls = {
+            "https://example.com/post?Access_Token=secret": "Access_Token",
+            "https://example.com/post?utm_source=search": "utm_source",
+            "https://example.com/post?shareId=123": "shareId",
+            "https://example.com/post#comments": "fragment",
+            "http://example.com/post": "HTTPS",
+            "https://localhost/post": "公开完整域名",
+            "https://intranet/post": "公开完整域名",
+            "https://service.internal/post": "特殊用途域名",
+            "https://service.test/post": "特殊用途域名",
+            "https://127.0.0.1/post": "非全局可路由 IP",
+            "https://10.0.0.1/post": "非全局可路由 IP",
+            "https://[::1]/post": "非全局可路由 IP",
+            "https://224.0.0.1/post": "非全局可路由 IP",
+            "https://127.1/post": "非规范 IPv4",
+            "https://127.0.1/post": "非规范 IPv4",
+            "https://0x7f.1/post": "非规范 IPv4",
+            "https://0177.1/post": "非规范 IPv4",
+            "https://127.000.000.001/post": "非规范 IPv4",
+            "https://service.example/post": "特殊用途域名",
+            "https://service.alt/post": "特殊用途域名",
+        }
+        for url, message in invalid_urls.items():
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(core.HarnessError, message):
+                    core.validate_secondary_url(url)
+
+    def test_secondary_url_validation_redacts_credential_values(self):
+        credential_urls = {
+            "https://example.com/post?refresh_token=LEAK_REFRESH_123": (
+                "refresh_token",
+                "LEAK_REFRESH_123",
+            ),
+            "https://example.com/post?client_secret=LEAK_CLIENT_123": (
+                "client_secret",
+                "LEAK_CLIENT_123",
+            ),
+            "https://example.com/post?api_key=LEAK_API_123": (
+                "api_key",
+                "LEAK_API_123",
+            ),
+            "https://example.com/post?apikey=LEAK_APIKEY_123": (
+                "apikey",
+                "LEAK_APIKEY_123",
+            ),
+            "https://example.com/post?refresh-token=LEAK_DASH_123": (
+                "refresh-token",
+                "LEAK_DASH_123",
+            ),
+            "https://example.com/post?clientSecret=LEAK_CAMEL_123": (
+                "clientSecret",
+                "LEAK_CAMEL_123",
+            ),
+            "https://example.com/post?my_session_token=LEAK_NESTED_123": (
+                "my_session_token",
+                "LEAK_NESTED_123",
+            ),
+            "https://example.com/post?myAuthorization=LEAK_AUTH_123": (
+                "myAuthorization",
+                "LEAK_AUTH_123",
+            ),
+            "https://example.com/post?myApiKey=LEAK_NGRAM_123": (
+                "myApiKey",
+                "LEAK_NGRAM_123",
+            ),
+            "https://example.com/post?authCode=LEAK_CODE_123": (
+                "authCode",
+                "LEAK_CODE_123",
+            ),
+            "https://example.com/post?pwd=LEAK_PWD_123": (
+                "pwd",
+                "LEAK_PWD_123",
+            ),
+            "https://example.com/post?passphrase=LEAK_PHRASE_123": (
+                "passphrase",
+                "LEAK_PHRASE_123",
+            ),
+            "https://example.com/post?foo=1;token=LEAK_SEMICOLON_123": (
+                "分号",
+                "LEAK_SEMICOLON_123",
+            ),
+            "https://example.com/post?foo=1%3Btoken=LEAK_ENCODED_123": (
+                "分号",
+                "LEAK_ENCODED_123",
+            ),
+        }
+        for url, (expected, secret) in credential_urls.items():
+            with self.subTest(url=url):
+                with self.assertRaises(core.HarnessError) as raised:
+                    core.validate_secondary_url(url)
+                message = str(raised.exception)
+                self.assertIn(expected, message)
+                self.assertNotIn(secret, message)
+
+    def test_secondary_capture_rejects_noncanonical_chain_before_write(self):
+        original_url = "https://example.com/public/post/42"
+        unsafe_final_url = (
+            "https://example.com/public/post/43?utm_source=LEAK_VALUE"
+        )
+        source = {
+            "id": "SRC-9001",
+            "kind": "secondary",
+            "status": "registered",
+            "url": original_url,
+        }
+        fetched = {
+            "content": b"not written",
+            "content_type": "text/html",
+            "content_length": 11,
+            "final_url": unsafe_final_url,
+            "redirect_chain": [original_url, unsafe_final_url],
+        }
+        with (
+            mock.patch.object(
+                source_commands,
+                "load_jsonl",
+                return_value=[source],
+            ),
+            mock.patch.object(
+                source_commands,
+                "project_config",
+                return_value={
+                    "source_capture_max_bytes": 1024,
+                    "source_capture_timeout_seconds": 1,
+                    "source_capture_private_host_allowlist": [],
+                },
+            ),
+            mock.patch.object(
+                source_commands,
+                "fetch_url",
+                return_value=fetched,
+            ),
+            mock.patch.object(source_commands, "atomic_write_bytes") as write,
+        ):
+            with self.assertRaises(core.HarnessError) as raised:
+                source_commands.command_source_capture(
+                    argparse.Namespace(id="SRC-9001")
+                )
+        self.assertIn("utm_source", str(raised.exception))
+        self.assertNotIn("LEAK_VALUE", str(raised.exception))
+        write.assert_not_called()
+        self.assertEqual(source["status"], "registered")
+        self.assertNotIn("snapshot_path", source)
 
     def test_project_config_rejects_incoherent_exam_cycle(self):
         config = core.project_config()
@@ -367,7 +617,10 @@ class HarnessTests(unittest.TestCase):
         }
         errors = validation.project_config_validation_errors(config)
         self.assertTrue(
-            any("必须与当前代码版本 0.5.0 一致" in error for error in errors)
+            any(
+                f"必须与当前代码版本 {core.HARNESS_VERSION} 一致" in error
+                for error in errors
+            )
         )
 
     def test_atomic_writes_replace_complete_file(self):
@@ -415,6 +668,103 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(
             any(".coveragerc" in error and "缺少换行" in error for error in errors)
         )
+
+    def test_quality_targets_separate_content_and_git_recovery(self):
+        def dry_run(target):
+            return subprocess.run(
+                ["make", "-n", target],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+        worktree = dry_run("quality-worktree")
+        self.assertEqual(
+            worktree.returncode,
+            0,
+            worktree.stdout + worktree.stderr,
+        )
+        for command in (
+            "scripts/harness.py report",
+            "scripts/harness.py check --profile local",
+            "-m coverage run",
+            "-m compileall",
+            "sh -n init.sh",
+            "git diff --check",
+        ):
+            self.assertIn(command, worktree.stdout)
+        self.assertNotIn("git-readiness", worktree.stdout)
+        ordered_commands = (
+            "scripts/harness.py report",
+            "scripts/harness.py check --profile local",
+            "-m coverage run",
+            "-m compileall",
+            "git diff --check",
+        )
+        positions = [
+            worktree.stdout.index(command) for command in ordered_commands
+        ]
+        self.assertEqual(positions, sorted(positions))
+
+        local = dry_run("quality-local")
+        self.assertEqual(local.returncode, 0, local.stdout + local.stderr)
+        self.assertIn("check --profile local", local.stdout)
+        self.assertIn("git-readiness", local.stdout)
+        self.assertGreater(
+            local.stdout.index("git-readiness"),
+            local.stdout.index("git diff --check"),
+        )
+
+        repository = dry_run("quality-repo")
+        self.assertEqual(
+            repository.returncode,
+            0,
+            repository.stdout + repository.stderr,
+        )
+        self.assertIn("check --profile remote", repository.stdout)
+        self.assertNotIn("check --profile local", repository.stdout)
+        self.assertIn("git-readiness", repository.stdout)
+        self.assertGreater(
+            repository.stdout.index("git-readiness"),
+            repository.stdout.index("git diff --check"),
+        )
+
+    def test_quality_boundary_is_documented_at_all_entrypoints(self):
+        projection_mode = core.project_config()["public_projection"]["mode"]
+        if projection_mode != "source":
+            self.assertEqual(projection_mode, "fixture")
+            return
+        for relative_path in (
+            "README.md",
+            "AGENTS.md",
+            "CURRENT.md",
+            "docs/OPERATING_MODEL.md",
+            "docs/QUALITY.md",
+        ):
+            with self.subTest(path=relative_path):
+                content = (ROOT / relative_path).read_text(encoding="utf-8")
+                self.assertIn("quality-worktree", content)
+                self.assertIn("quality-local", content)
+
+    def test_task_closure_protocol_runs_content_gate_before_done(self):
+        if core.project_config()["public_projection"]["mode"] != "source":
+            return
+        documents = {
+            "README.md": ("## 一次调研的最小闭环", "其他常用操作"),
+            "AGENTS.md": ("## 完成与交接", "## 关键命令"),
+            "docs/OPERATING_MODEL.md": ("## 会话交接协议", None),
+        }
+        for relative_path, (start, end) in documents.items():
+            with self.subTest(path=relative_path):
+                content = (ROOT / relative_path).read_text(encoding="utf-8")
+                protocol = content.split(start, 1)[1]
+                if end:
+                    protocol = protocol.split(end, 1)[0]
+                self.assertLess(
+                    protocol.index("quality-worktree"),
+                    protocol.index("task-done"),
+                )
 
     def test_absolute_data_path_is_rejected(self):
         with self.assertRaises(core.HarnessError):
@@ -628,7 +978,7 @@ class HarnessTests(unittest.TestCase):
             "date": core.today().isoformat(),
             "subject": core.project_config()["required_subjects"][0],
             "minutes": 30,
-            "topic": "极限",
+            "topic": "专题甲",
             "created_at": core.now().isoformat(timespec="seconds"),
         }
         log_errors = validation.study_log_validation_errors([log, log])
@@ -656,15 +1006,120 @@ class HarnessTests(unittest.TestCase):
         errors = validation.source_validation_errors([source])
         self.assertTrue(any("缺少 applicable_year" in error for error in errors))
 
-    def test_source_rejects_year_after_project_cycle(self):
-        source = source_record(applicable_year=2028)
+    def test_source_allows_one_staged_year_but_rejects_later_cycles(self):
+        staged = source_record(applicable_year=2028)
+        self.assertFalse(
+            any(
+                "applicable_year 不能晚于" in error
+                for error in validation.source_validation_errors([staged])
+            )
+        )
+        source = source_record(applicable_year=2029)
         errors = validation.source_validation_errors([source])
-        self.assertTrue(any("不能晚于目标年份 2027" in error for error in errors))
+        self.assertTrue(
+            any("不能晚于下一目标年份 2028" in error for error in errors)
+        )
 
     def test_verified_official_source_requires_snapshot(self):
         source = source_record(snapshot_path=None)
         errors = validation.source_validation_errors([source])
         self.assertTrue(any("官方来源缺少快照" in error for error in errors))
+
+    def test_trusted_secondary_source_requires_public_url_snapshot_and_no_local_path(self):
+        stable_url = "https://example.com/public/post/42"
+        for status in ("verified", "superseded"):
+            status_reason = "已有更新证据" if status == "superseded" else None
+            cases = (
+                (
+                    source_record(
+                        kind="secondary",
+                        status=status,
+                        status_reason=status_reason,
+                        url=None,
+                        final_url=None,
+                        redirect_chain=[],
+                    ),
+                    "secondary 来源缺少公开 URL",
+                ),
+                (
+                    source_record(
+                        kind="secondary",
+                        status=status,
+                        status_reason=status_reason,
+                        url=stable_url,
+                        final_url=stable_url,
+                        snapshot_path=None,
+                    ),
+                    "secondary 来源缺少快照",
+                ),
+                (
+                    source_record(
+                        kind="secondary",
+                        status=status,
+                        status_reason=status_reason,
+                        url=stable_url,
+                        final_url=stable_url,
+                        local_path="docs/QUALITY.md",
+                    ),
+                    "secondary 来源禁止使用 local_path",
+                ),
+            )
+            for source, expected in cases:
+                with self.subTest(status=status, expected=expected):
+                    errors = validation.source_validation_errors([source])
+                    self.assertTrue(
+                        any(expected in error for error in errors),
+                        errors,
+                    )
+
+    def test_secondary_source_rejects_local_path_in_every_status(self):
+        for status in (
+            "registered",
+            "captured",
+            "verified",
+            "superseded",
+            "conflict",
+        ):
+            source = source_record(
+                kind="secondary",
+                status=status,
+                status_reason=(
+                    "测试状态原因"
+                    if status in {"superseded", "conflict"}
+                    else None
+                ),
+                local_path="docs/QUALITY.md",
+            )
+            errors = validation.source_validation_errors([source])
+            self.assertTrue(
+                any(
+                    "secondary 来源禁止使用 local_path" in error
+                    for error in errors
+                ),
+                (status, errors),
+            )
+
+    def test_secondary_final_url_and_redirect_chain_use_strict_validation(self):
+        original_url = "https://example.com/public/post/42"
+        unsafe_final_url = "https://example.com/public/post/43#comments"
+        source = source_record(
+            kind="secondary",
+            url=original_url,
+            final_url=unsafe_final_url,
+            redirect_chain=[original_url, unsafe_final_url],
+        )
+        errors = validation.source_validation_errors([source])
+        self.assertTrue(
+            any("final_url" in error and "fragment" in error for error in errors),
+            errors,
+        )
+        self.assertTrue(
+            any(
+                "redirect_chain 第 2 项" in error and "fragment" in error
+                for error in errors
+            ),
+            errors,
+        )
 
     def test_official_source_rejects_unlisted_domain(self):
         source = source_record(url="https://example.com/not-official")
@@ -868,7 +1323,7 @@ class HarnessTests(unittest.TestCase):
             "date": tomorrow,
             "subject": core.project_config()["required_subjects"][0],
             "minutes": 60,
-            "topic": "极限",
+            "topic": "专题甲",
             "created_at": core.now().isoformat(timespec="seconds"),
         }
         errors = validation.study_log_validation_errors([log])
@@ -903,7 +1358,7 @@ class HarnessTests(unittest.TestCase):
             "date": core.today().isoformat(),
             "subject": core.project_config()["required_subjects"][0],
             "minutes": True,
-            "topic": "极限",
+            "topic": "专题甲",
             "created_at": core.now().isoformat(timespec="seconds"),
         }
         results = [
@@ -926,7 +1381,7 @@ class HarnessTests(unittest.TestCase):
             "date": core.today().isoformat(),
             "subject": core.project_config()["required_subjects"][0],
             "minutes": 60,
-            "topic": "极限",
+            "topic": "专题甲",
             "created_at": core.now().isoformat(timespec="seconds"),
         }
         program_data = programs_data()
@@ -969,6 +1424,10 @@ class HarnessTests(unittest.TestCase):
             "<!-- generated by scripts/harness.py; DO NOT EDIT -->", report_one
         )
         self.assertIn("TASK-0001", report_one)
+        self.assertIn("任务内容门禁：`make quality-worktree`", report_one)
+        self.assertIn("Git 路径历史基线：`make quality-local`", report_one)
+        self.assertIn("当前修改已经提交", report_one)
+        self.assertIn("不代表任何命令已经通过", report_one)
 
 
 if __name__ == "__main__":

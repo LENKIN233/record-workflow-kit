@@ -56,7 +56,12 @@ def markdown_link_errors(root: Path = ROOT) -> list[str]:
 
 def text_quality_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    text_names = {"Makefile", ".coveragerc", ".gitignore"}
+    text_names = {
+        "Makefile",
+        ".coveragerc",
+        ".gitattributes",
+        ".gitignore",
+    }
     text_suffixes = {
         ".cfg",
         ".ini",

@@ -11,4 +11,5 @@ coverage.xml
 htmlcov/
 .harness.lock
 *.tmp
+tmp/
 docs/generated/status.md
