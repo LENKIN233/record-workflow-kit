@@ -1,8 +1,10 @@
 .PHONY: doctor status check check-repo tasks sources audit report readiness
-.PHONY: test coverage quality quality-local quality-repo quality-static
+.PHONY: test coverage quality quality-worktree quality-local quality-repo
+.PHONY: quality-static quality-static-worktree
 .PHONY: clean-generated
 
-PYTHON ?= python3
+DEFAULT_PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+PYTHON ?= $(DEFAULT_PYTHON)
 
 doctor:
 	"$(PYTHON)" scripts/harness.py doctor
@@ -36,24 +38,40 @@ test:
 
 coverage:
 	"$(PYTHON)" -m coverage erase
-	PYTHONPATH=scripts "$(PYTHON)" -m coverage run -m unittest discover -s tests -v
-	"$(PYTHON)" -m coverage combine
-	"$(PYTHON)" -m coverage report
+	@status=0; combine_status=0; report_status=0; \
+		PYTHONPATH=scripts "$(PYTHON)" -m coverage run -m unittest discover -s tests || status=$$?; \
+		"$(PYTHON)" -m coverage combine || combine_status=$$?; \
+		"$(PYTHON)" -m coverage report || report_status=$$?; \
+		if [ $$status -ne 0 ]; then exit $$status; fi; \
+		if [ $$combine_status -ne 0 ]; then exit $$combine_status; fi; \
+		exit $$report_status
 
 quality: quality-local
 
-quality-local: report check coverage quality-static
+quality-worktree: report
+	$(MAKE) check
+	$(MAKE) coverage
+	$(MAKE) quality-static-worktree
 
-quality-repo: report check-repo coverage quality-static
+quality-local: quality-worktree
+	"$(PYTHON)" scripts/harness.py git-readiness
 
-quality-static:
+quality-repo: report
+	$(MAKE) check-repo
+	$(MAKE) coverage
+	$(MAKE) quality-static-worktree
+	"$(PYTHON)" scripts/harness.py git-readiness
+
+quality-static: quality-static-worktree
+	"$(PYTHON)" scripts/harness.py git-readiness
+
+quality-static-worktree:
 	"$(PYTHON)" -m compileall -q scripts
 	sh -n init.sh
 	git diff --check
-	"$(PYTHON)" scripts/harness.py git-readiness
 
 clean-generated:
-	rm -f .coverage docs/generated/status.md
+	rm -f .coverage .coverage.* docs/generated/status.md
 	rm -rf .hypothesis
 	find scripts tests -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 	find scripts tests -type d -name '__pycache__' -empty -delete

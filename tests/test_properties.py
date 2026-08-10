@@ -13,6 +13,7 @@ SCRIPTS_PATH = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_PATH))
 
 from harnesslib import core
+from harnesslib.validators.learning import learning_record_validation_errors
 from harnesslib.validators.sources import source_validation_errors
 from harnesslib.validators.study import study_log_validation_errors
 from harnesslib.validators.tasks import task_validation_errors
@@ -80,6 +81,19 @@ class PropertyTests(unittest.TestCase):
     @given(JSON_VALUE)
     def test_study_validator_never_crashes_on_json_shapes(self, value):
         assert_error_list(self, study_log_validation_errors(value))
+
+    @settings(
+        max_examples=100,
+        deadline=None,
+        derandomize=True,
+        database=None,
+    )
+    @given(JSON_VALUE)
+    def test_learning_validator_never_crashes_on_json_shapes(self, value):
+        assert_error_list(
+            self,
+            learning_record_validation_errors(value, [], {}),
+        )
 
     @settings(
         max_examples=100,

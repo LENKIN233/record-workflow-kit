@@ -1,0 +1,2 @@
+{"id":"ATOM-A-01","subject_code":"601","subject_name":"模块甲","module_id":"M1","module_name":"基础模块","source_id":"SRC-0001","official_pages":[1],"official_locator":"fixture/module-a/1","title":"模块甲合成考纲原子","primary_unit":"U1","reinforcement_units":["U8","U16"]}
+{"id":"ATOM-B-01","subject_code":"602","subject_name":"模块乙","module_id":"M1","module_name":"基础模块","source_id":"SRC-0002","official_pages":[1],"official_locator":"fixture/module-b/1","title":"模块乙合成考纲原子","primary_unit":"U1","reinforcement_units":["U8","U16"]}

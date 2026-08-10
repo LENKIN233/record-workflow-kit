@@ -4,6 +4,7 @@ import argparse
 from typing import Any
 
 from ..core import (
+    LEARNING_RECORDS_PATH,
     SOURCES_PATH,
     TASKS_PATH,
     HarnessError,
@@ -19,12 +20,14 @@ from ..core import (
 from ..domain import (
     criterion_evidence,
     criterion_progress,
+    criterion_record_evidence,
     evidence_error,
     evidence_policy_errors,
     find_task,
+    record_evidence_error,
+    refresh_status_after_commit,
     sorted_tasks,
     unresolved_blockers,
-    write_status_report,
 )
 from ..validation import source_validation_errors, task_validation_errors
 
@@ -35,7 +38,13 @@ def ensure_tasks_valid(tasks: list[dict[str, Any]]) -> None:
     if source_errors:
         raise HarnessError("；".join(source_errors))
     source_map = {source.get("id"): source for source in sources}
-    errors = task_validation_errors(tasks, source_map)
+    learning_records = load_jsonl(LEARNING_RECORDS_PATH)
+    learning_record_map = {
+        record.get("id"): record
+        for record in learning_records
+        if isinstance(record.get("id"), str)
+    }
+    errors = task_validation_errors(tasks, source_map, learning_record_map)
     if errors:
         raise HarnessError("；".join(errors))
 
@@ -51,6 +60,7 @@ def command_task_add(args: argparse.Namespace) -> None:
             "description": description,
             "status": "pending",
             "evidence": [],
+            "record_evidence": [],
             "passed_at": None,
         }
         for index, description in enumerate(descriptions, start=1)
@@ -80,7 +90,7 @@ def command_task_add(args: argparse.Namespace) -> None:
         tasks.append(record)
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
+        refresh_status_after_commit("任务创建")
     print(f"已创建 {record['id']}：{record['title']}")
 
 
@@ -128,6 +138,7 @@ def command_task_show(args: argparse.Namespace) -> None:
             criterion.get("status", "-"),
             criterion.get("passed_at") or "-",
             "、".join(criterion.get("evidence", [])) or "-",
+            "、".join(criterion.get("record_evidence", [])) or "-",
             criterion.get("description", ""),
         ]
         for criterion in task.get("acceptance_criteria", [])
@@ -135,7 +146,12 @@ def command_task_show(args: argparse.Namespace) -> None:
     ]
     print()
     print("验收条件")
-    print(format_table(["ID", "状态", "通过时间", "证据", "描述"], rows))
+    print(
+        format_table(
+            ["ID", "状态", "通过时间", "来源/文件证据", "记录证据", "描述"],
+            rows,
+        )
+    )
 
 
 def command_task_start(args: argparse.Namespace) -> None:
@@ -162,7 +178,7 @@ def command_task_start(args: argparse.Namespace) -> None:
         task["block_reason"] = None
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
+        refresh_status_after_commit("任务开始")
     print(f"已开始 {args.id}：{task['title']}")
     print("验收条件：")
     for criterion in task["acceptance_criteria"]:
@@ -180,7 +196,7 @@ def command_task_block(args: argparse.Namespace) -> None:
         task["block_reason"] = reason
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
+        refresh_status_after_commit("任务阻塞")
     print(f"已阻塞 {args.id}：{task['block_reason']}")
 
 
@@ -197,11 +213,12 @@ def command_task_reopen(args: argparse.Namespace) -> None:
         for criterion in task.get("acceptance_criteria", []):
             criterion["status"] = "pending"
             criterion["evidence"] = []
+            criterion["record_evidence"] = []
             criterion["passed_at"] = None
         task["evidence"] = []
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
+        refresh_status_after_commit("任务重开")
     print(f"已重开 {args.id}")
 
 
@@ -228,7 +245,7 @@ def command_task_resume(args: argparse.Namespace) -> None:
         task["block_reason"] = None
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
+        refresh_status_after_commit("任务恢复")
     print(f"已恢复 {args.id}，保留现有验收证据")
 
 
@@ -252,6 +269,7 @@ def command_task_criterion_pass(args: argparse.Namespace) -> None:
     with file_lock():
         tasks = load_jsonl(TASKS_PATH)
         sources = load_jsonl(SOURCES_PATH)
+        learning_records = load_jsonl(LEARNING_RECORDS_PATH)
         task = find_task(tasks, args.id)
         if task.get("status") != "in_progress":
             raise HarnessError(f"{args.id} 当前状态不是 in_progress")
@@ -261,7 +279,19 @@ def command_task_criterion_pass(args: argparse.Namespace) -> None:
                 f"{args.id} {args.criterion} 当前状态不是 pending"
             )
         source_map = {source.get("id"): source for source in sources}
-        evidence = list(dict.fromkeys(args.evidence))
+        learning_record_map = {
+            record.get("id"): record
+            for record in learning_records
+            if isinstance(record.get("id"), str)
+        }
+        evidence = list(dict.fromkeys(args.evidence or []))
+        record_evidence = list(
+            dict.fromkeys(args.record_evidence or [])
+        )
+        if not evidence and not record_evidence:
+            raise HarnessError(
+                "至少提供一个 --evidence 或 --record-evidence"
+            )
         errors = [
             error
             for item in evidence
@@ -271,17 +301,30 @@ def command_task_criterion_pass(args: argparse.Namespace) -> None:
                 )
             )
         ]
+        errors.extend(
+            error
+            for item in record_evidence
+            if (
+                error := record_evidence_error(
+                    item,
+                    learning_record_map,
+                )
+            )
+        )
         if errors:
             raise HarnessError("；".join(errors))
         criterion["status"] = "passed"
         criterion["evidence"] = evidence
+        criterion["record_evidence"] = record_evidence
         criterion["passed_at"] = now().isoformat(timespec="seconds")
         task["evidence"] = criterion_evidence(task)
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
+        refresh_status_after_commit("任务验收")
     print(
-        f"已通过 {args.id} {args.criterion}，登记 {len(evidence)} 条证据"
+        f"已通过 {args.id} {args.criterion}，登记 "
+        f"{len(evidence)} 条来源/文件证据、"
+        f"{len(record_evidence)} 条记录证据"
     )
 
 
@@ -298,11 +341,12 @@ def command_task_criterion_reset(args: argparse.Namespace) -> None:
             )
         criterion["status"] = "pending"
         criterion["evidence"] = []
+        criterion["record_evidence"] = []
         criterion["passed_at"] = None
         task["evidence"] = criterion_evidence(task)
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
+        refresh_status_after_commit("任务验收重置")
     print(f"已重置 {args.id} {args.criterion}")
 
 
@@ -328,6 +372,7 @@ def command_task_done(args: argparse.Namespace) -> None:
             )
         source_map = {source.get("id"): source for source in sources}
         evidence = criterion_evidence(task)
+        record_evidence = criterion_record_evidence(task)
         policy_errors = evidence_policy_errors(task, evidence, source_map)
         if policy_errors:
             raise HarnessError("；".join(policy_errors))
@@ -337,5 +382,8 @@ def command_task_done(args: argparse.Namespace) -> None:
         task["block_reason"] = None
         ensure_tasks_valid(tasks)
         write_jsonl(TASKS_PATH, tasks)
-        write_status_report()
-    print(f"已完成 {args.id}，登记 {len(evidence)} 条证据")
+        refresh_status_after_commit("任务完成")
+    print(
+        f"已完成 {args.id}，登记 {len(evidence)} 条来源/文件证据、"
+        f"{len(record_evidence)} 条记录证据"
+    )

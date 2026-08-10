@@ -8,7 +8,6 @@ from typing import Any
 
 from .core import (
     HarnessError,
-    HARNESS_VERSION,
     SOURCE_ID_PATTERN,
     atomic_write_bytes,
     atomic_write_text,
@@ -18,6 +17,7 @@ from .core import (
 
 
 MIGRATION_NAME = "v3-to-v4"
+V4_HARNESS_VERSION = "0.5.0"
 MANIFEST_VERSION = 1
 FIELD_EVIDENCE_KEYS = frozenset(
     {
@@ -199,7 +199,7 @@ def _target_config(original: bytes) -> bytes:
     migrated = {
         **config,
         "schema_version": 4,
-        "harness_version": HARNESS_VERSION,
+        "harness_version": V4_HARNESS_VERSION,
     }
     return _json_bytes(migrated)
 
@@ -543,6 +543,49 @@ def mark_migration_complete(root: Path, manifest: dict[str, Any]) -> None:
     _, manifest_path = _manifest_paths(root.resolve())
     manifest["status"] = "complete"
     _write_manifest(manifest_path, manifest)
+
+
+def minimum_v4_validation_errors(root: Path) -> list[str]:
+    """Validate the historical v4 state without importing the v5 runtime.
+
+    The v3→v4 converter intentionally stops at an intermediate schema.  A
+    current v5 checkout must therefore not run its aggregate validator or
+    report renderer against that intermediate state.
+    """
+    root = root.resolve()
+    errors: list[str] = []
+    try:
+        config = _load_json_bytes(
+            (root / "config/project.json").read_bytes(),
+            "config/project.json",
+        )
+        if not isinstance(config, dict) or config.get("schema_version") != 4:
+            errors.append("config/project.json schema_version 必须为 4")
+        elif config.get("harness_version") != V4_HARNESS_VERSION:
+            errors.append(
+                "config/project.json harness_version 必须为 0.5.0"
+            )
+    except (OSError, HarnessError) as exc:
+        errors.append(str(exc))
+    try:
+        programs = _load_json_bytes(
+            (root / "data/programs.json").read_bytes(),
+            "data/programs.json",
+        )
+        if not isinstance(programs, dict) or programs.get("schema_version") != 4:
+            errors.append("data/programs.json schema_version 必须为 4")
+    except (OSError, HarnessError) as exc:
+        errors.append(str(exc))
+    try:
+        sources = _load_jsonl_bytes(
+            (root / "data/sources.jsonl").read_bytes(),
+            "data/sources.jsonl",
+        )
+        if any("redirect_chain" not in source for source in sources):
+            errors.append("data/sources.jsonl v4 记录缺少 redirect_chain")
+    except (OSError, HarnessError) as exc:
+        errors.append(str(exc))
+    return errors
 
 
 def run_v3_to_v4(

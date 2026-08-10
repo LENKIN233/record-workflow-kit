@@ -32,6 +32,8 @@ class CliIntegrationTests(unittest.TestCase):
                 ".coverage",
                 ".coverage.*",
                 ".harness.lock",
+                "snapshots",
+                "tmp",
             ),
         )
         config_path = self.project / "config" / "project.json"
@@ -44,6 +46,9 @@ class CliIntegrationTests(unittest.TestCase):
 
         config["target_institution_working_name"] = "示例研究机构"
         config["required_subjects"] = ["模块甲", "模块乙"]
+        # Generic CLI fixtures exercise the reusable public engine and do not
+        # carry the private institution-specific annual monitoring artifact.
+        config["public_projection"] = {"mode": "fixture"}
         extend_unique(
             "required_official_publishers",
             ["示例研究机构", "示例登记机构", "示例公共登记处"],
@@ -72,8 +77,8 @@ class CliIntegrationTests(unittest.TestCase):
         programs_path = self.project / "data" / "programs.json"
         programs = json.loads(programs_path.read_text(encoding="utf-8"))
         programs["institution_name"] = "示例研究机构"
-        for program in programs.get("programs", []):
-            program["institution"] = "示例研究机构"
+        programs["programs"] = []
+        programs["last_verified_at"] = None
         programs_path.write_text(
             json.dumps(programs, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
@@ -139,6 +144,46 @@ class CliIntegrationTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        (self.project / "data" / "study_logs.jsonl").write_text(
+            "",
+            encoding="utf-8",
+        )
+        (self.project / "data" / "learning_records.jsonl").write_text(
+            "",
+            encoding="utf-8",
+        )
+        syllabus_atoms = [
+            {
+                "id": atom_id,
+                "subject_code": subject_code,
+                "subject_name": subject_name,
+                "module_id": "M1",
+                "module_name": "基础模块",
+                "source_id": source_id,
+                "official_pages": [1],
+                "official_locator": f"fixture/{atom_id}",
+                "title": f"合成原子 {atom_id}",
+                "primary_unit": "U1",
+                "reinforcement_units": ["U16"],
+            }
+            for atom_id, subject_code, subject_name, source_id in (
+                ("ATOM-A-01", "601", "模块甲", "SRC-0001"),
+                ("ATOM-A-02", "601", "模块甲", "SRC-0001"),
+                ("ATOM-B-01", "602", "模块乙", "SRC-0002"),
+            )
+        ]
+        (self.project / "data" / "syllabus_atoms.jsonl").write_text(
+            "".join(
+                json.dumps(
+                    atom,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                + "\n"
+                for atom in syllabus_atoms
+            ),
+            encoding="utf-8",
+        )
         snapshot = (
             self.project
             / "snapshots"
@@ -148,39 +193,38 @@ class CliIntegrationTests(unittest.TestCase):
         snapshot.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(self.project / "docs" / "QUALITY.md", snapshot)
         tasks_path = self.project / "data" / "tasks.jsonl"
-        tasks = [
-            json.loads(line)
-            for line in tasks_path.read_text(encoding="utf-8").splitlines()
-            if line
-        ]
-        for task in tasks:
-            if (
-                task["id"] != "TASK-0006"
-                and task.get("status") == "in_progress"
-            ):
-                task["status"] = "pending"
-                task["started_at"] = None
-                task["block_reason"] = None
-                task["completed_at"] = None
-        harness_task = next(task for task in tasks if task["id"] == "TASK-0006")
-        harness_task["status"] = "in_progress"
-        harness_task["evidence"] = []
-        harness_task["block_reason"] = None
-        harness_task["completed_at"] = None
-        for criterion in harness_task["acceptance_criteria"]:
-            criterion["status"] = "pending"
-            criterion["evidence"] = []
-            criterion["passed_at"] = None
+        harness_task = {
+            "id": "TASK-0006",
+            "title": "集成测试 harness 生命周期",
+            "category": "Harness",
+            "due": "2026-07-25",
+            "priority": "high",
+            "status": "in_progress",
+            "acceptance_criteria": [
+                {
+                    "id": f"AC-{index:02d}",
+                    "description": f"集成测试验收条件 {index}",
+                    "status": "pending",
+                    "evidence": [],
+                    "record_evidence": [],
+                    "passed_at": None,
+                }
+                for index in range(1, 6)
+            ],
+            "evidence": [],
+            "blocked_by": [],
+            "block_reason": None,
+            "created_at": "2026-07-24T00:00:00+08:00",
+            "started_at": "2026-07-24T00:01:00+08:00",
+            "completed_at": None,
+        }
         tasks_path.write_text(
-            "".join(
-                json.dumps(
-                    task,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-                + "\n"
-                for task in tasks
-            ),
+            json.dumps(
+                harness_task,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            + "\n",
             encoding="utf-8",
         )
         subprocess.run(
@@ -207,6 +251,40 @@ class CliIntegrationTests(unittest.TestCase):
             env=process_env,
         )
 
+    def run_projection_command(self, command, *, env):
+        if (
+            self.project
+            / "scripts/harnesslib/commands/admissions.py"
+        ).is_file():
+            return self.run_cli(command, env=env)
+        functions = {
+            "public-projection-check": "command_public_projection_check",
+            "public-projection-sync": "command_public_projection_sync",
+        }
+        function = functions[command]
+        code = (
+            "import argparse\n"
+            "import sys\n"
+            "from harnesslib.core import HarnessError\n"
+            f"from harnesslib.commands.project import {function}\n"
+            "try:\n"
+            f"    {function}(argparse.Namespace())\n"
+            "except HarnessError as exc:\n"
+            "    print(f'错误：{exc}', file=sys.stderr)\n"
+            "    raise SystemExit(2)\n"
+        )
+        process_env = os.environ.copy()
+        process_env.update(env)
+        process_env["PYTHONPATH"] = str(self.project / "scripts")
+        return subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=self.project,
+            text=True,
+            capture_output=True,
+            check=False,
+            env=process_env,
+        )
+
     def read_jsonl(self, relative_path):
         return [
             json.loads(line)
@@ -215,6 +293,80 @@ class CliIntegrationTests(unittest.TestCase):
             .splitlines()
             if line
         ]
+
+    def create_learning_run(self, *, required=("Q-01", "Q-02"), choice=()):
+        arguments = [
+            "study-run-add",
+            "--subject-code",
+            "601",
+            "--material-id",
+            "SRC-0001",
+            "--run-kind",
+            "diagnostic",
+            "--started-at",
+            "2026-07-20T08:00:00+08:00",
+            "--ended-at",
+            "2026-07-20T09:00:00+08:00",
+            "--planned-seconds",
+            "3600",
+            "--resource-mode",
+            "closed_book",
+            "--prior-exposure",
+            "none",
+        ]
+        for question_id in required:
+            arguments.extend(["--required-question", question_id])
+        if choice:
+            for question_id in choice:
+                arguments.extend(["--choice-question", question_id])
+            arguments.extend(["--chosen-question", choice[0]])
+        created = self.run_cli(*arguments)
+        self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
+        return "RUN-0001"
+
+    def add_learning_attempt(
+        self,
+        run_id,
+        question_id,
+        *,
+        started_at,
+        ended_at,
+        net_seconds,
+        level,
+        primary_error,
+        atom_id,
+    ):
+        arguments = [
+            "study-attempt-add",
+            run_id,
+            "--question-id",
+            question_id,
+            "--attempt-kind",
+            "initial",
+            "--started-at",
+            started_at,
+            "--ended-at",
+            ended_at,
+            "--net-seconds",
+            str(net_seconds),
+            "--resource-mode",
+            "closed_book",
+            "--answer-exposure",
+            "none",
+            "--level",
+            level,
+            "--breakpoint",
+            f"{question_id} 的首个断点",
+            "--next-action",
+            f"重做 {question_id}",
+            "--atom-evidence",
+            f"{atom_id}@本题独立书写实际覆盖",
+        ]
+        if primary_error is not None:
+            arguments.extend(["--primary-error", primary_error])
+        result = self.run_cli(*arguments)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
 
     def initialize_git_repository(self, root, remote=None):
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -513,7 +665,7 @@ class CliIntegrationTests(unittest.TestCase):
         program = self.run_cli(
             "program-add",
             "--code",
-            "070101",
+            "990101",
             "--name",
             "基础模块",
             "--institution",
@@ -558,13 +710,13 @@ class CliIntegrationTests(unittest.TestCase):
         updated = self.run_cli(
             "program-update",
             "--code",
-            "070101",
+            "990101",
             "--name",
             "基础模块（目录修订）",
             "--institution",
             "示例研究机构",
             "--direction",
-            "几何分析",
+            "合成方向甲",
             "--subject",
             "101=思想政治理论",
             "--subject",
@@ -596,11 +748,11 @@ class CliIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(
             updated_program["research_directions"],
-            ["几何分析"],
+            ["合成方向甲"],
         )
         shown_program = self.run_cli(
             "program-show",
-            "070101",
+            "990101",
             "--year",
             "2027",
         )
@@ -611,7 +763,7 @@ class CliIntegrationTests(unittest.TestCase):
 
         retired = self.run_cli(
             "program-retire",
-            "070101",
+            "990101",
             "--year",
             "2027",
             "--evidence",
@@ -635,7 +787,7 @@ class CliIntegrationTests(unittest.TestCase):
         )
         shown_retired = self.run_cli(
             "program-show",
-            "070101",
+            "990101",
             "--year",
             "2027",
         )
@@ -644,13 +796,13 @@ class CliIntegrationTests(unittest.TestCase):
         restored = self.run_cli(
             "program-update",
             "--code",
-            "070101",
+            "990101",
             "--name",
             "基础模块（恢复记录）",
             "--institution",
             "示例研究机构",
             "--direction",
-            "几何分析",
+            "合成方向甲",
             "--subject",
             "101=思想政治理论",
             "--subject",
@@ -752,6 +904,7 @@ class CliIntegrationTests(unittest.TestCase):
         for criterion in task["acceptance_criteria"]:
             self.assertEqual(criterion["status"], "pending")
             self.assertEqual(criterion["evidence"], [])
+            self.assertEqual(criterion["record_evidence"], [])
             self.assertIsNone(criterion["passed_at"])
 
         checked = self.run_cli("check")
@@ -765,12 +918,292 @@ class CliIntegrationTests(unittest.TestCase):
             "--minutes",
             "60",
             "--topic",
-            "极限",
+            "专题甲",
             "--date",
             "2099-01-01",
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("不能晚于今天", result.stderr)
+
+    def test_delayed_learning_freeze_requires_audited_backfill_reason(self):
+        run_id = self.create_learning_run(required=("Q-01",), choice=())
+        self.add_learning_attempt(
+            run_id,
+            "Q-01",
+            started_at="2026-07-20T08:00:00+08:00",
+            ended_at="2026-07-20T08:10:00+08:00",
+            net_seconds=600,
+            level="L2",
+            primary_error="M",
+            atom_id="ATOM-A-01",
+        )
+
+        rejected = self.run_cli("study-run-freeze", run_id)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("--backfill-reason", rejected.stderr)
+        records = self.read_jsonl("data/learning_records.jsonl")
+        run = next(record for record in records if record["id"] == run_id)
+        self.assertEqual(run["status"], "open")
+        self.assertFalse(
+            any(record.get("record_type") == "cycle" for record in records)
+        )
+
+    def test_learning_write_survives_derived_report_io_failure(self):
+        status_path = self.project / "docs" / "generated" / "status.md"
+        status_path.unlink()
+        status_path.mkdir()
+        created = self.run_cli(
+            "study-run-add",
+            "--subject-code",
+            "601",
+            "--material-id",
+            "SRC-0001",
+            "--run-kind",
+            "diagnostic",
+            "--started-at",
+            "2026-07-20T08:00:00+08:00",
+            "--ended-at",
+            "2026-07-20T09:00:00+08:00",
+            "--planned-seconds",
+            "3600",
+            "--resource-mode",
+            "closed_book",
+            "--prior-exposure",
+            "none",
+            "--required-question",
+            "Q-01",
+        )
+        self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
+        self.assertIn("学习记录已提交", created.stderr)
+        records = self.read_jsonl("data/learning_records.jsonl")
+        self.assertEqual([record["id"] for record in records], ["RUN-0001"])
+
+    def test_structured_learning_choice_freeze_and_late_retest(self):
+        run_id = self.create_learning_run(
+            required=("Q-01", "Q-02"),
+            choice=("Q-03", "Q-04"),
+        )
+        excluded = self.run_cli(
+            "study-attempt-add",
+            run_id,
+            "--question-id",
+            "Q-04",
+            "--attempt-kind",
+            "initial",
+            "--started-at",
+            "2026-07-20T08:45:00+08:00",
+            "--ended-at",
+            "2026-07-20T08:50:00+08:00",
+            "--net-seconds",
+            "300",
+            "--resource-mode",
+            "closed_book",
+            "--answer-exposure",
+            "none",
+            "--level",
+            "L0",
+            "--primary-error",
+            "K",
+            "--breakpoint",
+            "未选择",
+            "--next-action",
+            "另建独立练习",
+            "--atom-evidence",
+            "ATOM-A-01@不应写入",
+        )
+        self.assertEqual(excluded.returncode, 2)
+        self.assertIn("不在 RUN-0001 的作答分母", excluded.stderr)
+
+        self.add_learning_attempt(
+            run_id,
+            "Q-01",
+            started_at="2026-07-20T08:00:00+08:00",
+            ended_at="2026-07-20T08:20:00+08:00",
+            net_seconds=1200,
+            level="L2",
+            primary_error="M",
+            atom_id="ATOM-A-01",
+        )
+        self.add_learning_attempt(
+            run_id,
+            "Q-02",
+            started_at="2026-07-20T08:20:00+08:00",
+            ended_at="2026-07-20T08:25:00+08:00",
+            net_seconds=300,
+            level="L0",
+            primary_error="K",
+            atom_id="ATOM-A-02",
+        )
+        self.add_learning_attempt(
+            run_id,
+            "Q-03",
+            started_at="2026-07-20T08:25:00+08:00",
+            ended_at="2026-07-20T08:45:00+08:00",
+            net_seconds=1200,
+            level="L3",
+            primary_error="C",
+            atom_id="ATOM-A-01",
+        )
+        frozen = self.run_cli(
+            "study-run-freeze",
+            run_id,
+            "--backfill-reason",
+            "回放历史 D0 的集成测试",
+        )
+        self.assertEqual(frozen.returncode, 0, frozen.stdout + frozen.stderr)
+        records = self.read_jsonl("data/learning_records.jsonl")
+        cycles = {
+            record["question_id"]: record
+            for record in records
+            if record["record_type"] == "cycle"
+        }
+        self.assertEqual(set(cycles), {"Q-01", "Q-02", "Q-03"})
+        self.assertTrue(cycles["Q-01"]["d1_included"])
+        self.assertTrue(cycles["Q-02"]["d1_included"])
+        self.assertFalse(cycles["Q-03"]["d1_included"])
+        self.assertEqual(cycles["Q-02"]["d7_due"], "2026-07-27")
+
+        malformed_missing = self.run_cli(
+            "retest-record",
+            cycles["Q-02"]["id"],
+            "--stage",
+            "D+1",
+            "--outcome",
+            "missing",
+            "--level",
+            "L3",
+        )
+        self.assertEqual(malformed_missing.returncode, 2)
+        self.assertIn("missing 不得提供", malformed_missing.stderr)
+        self.assertFalse(
+            any(
+                record.get("record_type") == "retest"
+                for record in self.read_jsonl("data/learning_records.jsonl")
+            )
+        )
+
+        incomplete_completed = self.run_cli(
+            "retest-record",
+            cycles["Q-02"]["id"],
+            "--stage",
+            "D+1",
+            "--outcome",
+            "completed",
+        )
+        self.assertEqual(incomplete_completed.returncode, 2)
+        self.assertIn("--next-action", incomplete_completed.stderr)
+
+        late = self.run_cli(
+            "retest-record",
+            cycles["Q-02"]["id"],
+            "--stage",
+            "D+1",
+            "--outcome",
+            "completed",
+            "--started-at",
+            "2026-07-22T10:00:00+08:00",
+            "--ended-at",
+            "2026-07-22T10:10:00+08:00",
+            "--paused-seconds",
+            "0",
+            "--net-seconds",
+            "600",
+            "--resource-mode",
+            "closed_book",
+            "--answer-exposure",
+            "none",
+            "--level",
+            "L3",
+            "--primary-error",
+            "A",
+            "--breakpoint",
+            "末步计算仍需修复",
+            "--next-action",
+            "隔日再做一次末步计算",
+            "--atom-evidence",
+            "ATOM-A-02@迟做复测的独立计算",
+        )
+        self.assertEqual(late.returncode, 0, late.stdout + late.stderr)
+        matching = [
+            record
+            for record in self.read_jsonl("data/learning_records.jsonl")
+            if record.get("record_type") == "retest"
+            and record.get("cycle_id") == cycles["Q-02"]["id"]
+            and record.get("stage") == "D+1"
+        ]
+        self.assertEqual(
+            {record["outcome"] for record in matching},
+            {"missing", "completed"},
+        )
+        completed_retest = next(
+            record for record in matching if record["outcome"] == "completed"
+        )
+        reviewed = self.run_cli(
+            "learning-review-add",
+            completed_retest["id"],
+            "--status",
+            "contradicted",
+            "--method",
+            "independent_rework",
+            "--reviewed-at",
+            "2026-07-22T11:00:00+08:00",
+            "--note",
+            "独立重做推翻了原复测的一个关键步骤",
+        )
+        self.assertEqual(reviewed.returncode, 0, reviewed.stdout + reviewed.stderr)
+        status = self.run_cli("study-status", "--as-of", "2026-07-26")
+        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+        self.assertIn("| 601 |", status.stdout)
+        self.assertIn("D+1", status.stdout)
+        checked = self.run_cli("check")
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn("10 条结构化学习记录", checked.stdout)
+
+    def test_task_record_evidence_has_a_separate_namespace(self):
+        run_id = self.create_learning_run(required=("Q-01",), choice=())
+        self.add_learning_attempt(
+            run_id,
+            "Q-01",
+            started_at="2026-07-20T08:00:00+08:00",
+            ended_at="2026-07-20T08:10:00+08:00",
+            net_seconds=600,
+            level="L2",
+            primary_error="M",
+            atom_id="ATOM-A-01",
+        )
+        self.assertEqual(
+            self.run_cli(
+                "study-run-freeze",
+                run_id,
+                "--backfill-reason",
+                "回放历史 D0 的集成测试",
+            ).returncode,
+            0,
+        )
+        passed = self.run_cli(
+            "task-criterion-pass",
+            "TASK-0006",
+            "AC-01",
+            "--record-evidence",
+            "ATT-0001",
+        )
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        task = self.read_jsonl("data/tasks.jsonl")[0]
+        self.assertEqual(
+            task["acceptance_criteria"][0]["record_evidence"],
+            ["ATT-0001"],
+        )
+        self.assertEqual(task["evidence"], [])
+
+        wrong_namespace = self.run_cli(
+            "task-criterion-pass",
+            "TASK-0006",
+            "AC-02",
+            "--evidence",
+            "ATT-0001",
+        )
+        self.assertEqual(wrong_namespace.returncode, 2)
+        self.assertIn("文件证据不存在", wrong_namespace.stderr)
 
     def test_concurrent_study_logs_are_not_lost_or_duplicated(self):
         processes = [
@@ -807,6 +1240,85 @@ class CliIntegrationTests(unittest.TestCase):
             {log["topic"] for log in logs},
             {f"并发记录 {index}" for index in range(8)},
         )
+        checked = self.run_cli("check")
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_concurrent_structured_attempts_are_not_lost_or_duplicated(self):
+        run_id = self.create_learning_run(required=("Q-01", "Q-02"))
+        specifications = (
+            (
+                "Q-01",
+                "2026-07-20T08:00:00+08:00",
+                "2026-07-20T08:10:00+08:00",
+                "ATOM-A-01",
+            ),
+            (
+                "Q-02",
+                "2026-07-20T08:10:00+08:00",
+                "2026-07-20T08:20:00+08:00",
+                "ATOM-A-02",
+            ),
+        )
+        processes = [
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "scripts/harness.py",
+                    "study-attempt-add",
+                    run_id,
+                    "--question-id",
+                    question_id,
+                    "--attempt-kind",
+                    "initial",
+                    "--started-at",
+                    started_at,
+                    "--ended-at",
+                    ended_at,
+                    "--net-seconds",
+                    "600",
+                    "--resource-mode",
+                    "closed_book",
+                    "--answer-exposure",
+                    "none",
+                    "--level",
+                    "L2",
+                    "--primary-error",
+                    "M",
+                    "--breakpoint",
+                    "并发 fixture 断点",
+                    "--next-action",
+                    "在一个学习块内重做",
+                    "--atom-evidence",
+                    f"{atom_id}@并发写入的实际覆盖",
+                ],
+                cwd=self.project,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            for question_id, started_at, ended_at, atom_id in specifications
+        ]
+        results = [process.communicate(timeout=20) for process in processes]
+        for process, (stdout, stderr) in zip(processes, results):
+            self.assertEqual(process.returncode, 0, stdout + stderr)
+        attempts = [
+            record
+            for record in self.read_jsonl("data/learning_records.jsonl")
+            if record.get("record_type") == "attempt"
+        ]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual({record["id"] for record in attempts}, {"ATT-0001", "ATT-0002"})
+        self.assertEqual(
+            {record["question_id"] for record in attempts},
+            {"Q-01", "Q-02"},
+        )
+        frozen = self.run_cli(
+            "study-run-freeze",
+            run_id,
+            "--backfill-reason",
+            "回放历史 D0 的集成测试",
+        )
+        self.assertEqual(frozen.returncode, 0, frozen.stdout + frozen.stderr)
         checked = self.run_cli("check")
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
@@ -871,6 +1383,87 @@ class CliIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status.stdout, "")
 
+    def test_make_and_init_select_project_python_deterministically(self):
+        self.initialize_git_repository(self.project)
+        wrapper_log = self.project.parent / "python-wrapper.log"
+        wrapper_body = (
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$0" >> "$PYTHON_WRAPPER_LOG"\n'
+            'exec "$EXPECTED_PYTHON" "$@"\n'
+        )
+        venv_wrapper = self.project / ".venv" / "bin" / "python"
+        venv_wrapper.parent.mkdir(parents=True)
+        venv_wrapper.write_text(wrapper_body, encoding="utf-8")
+        venv_wrapper.chmod(0o755)
+        explicit_wrapper = self.project.parent / "explicit-python"
+        explicit_wrapper.write_text(wrapper_body, encoding="utf-8")
+        explicit_wrapper.chmod(0o755)
+
+        clean_env = os.environ.copy()
+        for variable in (
+            "PYTHON",
+            "MAKEFLAGS",
+            "GNUMAKEFLAGS",
+            "MAKEFILES",
+            "MAKEOVERRIDES",
+        ):
+            clean_env.pop(variable, None)
+        clean_env["EXPECTED_PYTHON"] = sys.executable
+        clean_env["PYTHON_WRAPPER_LOG"] = str(wrapper_log)
+
+        invocations = [
+            (["make", "-s", "status"], clean_env),
+            (
+                [
+                    "make",
+                    "-s",
+                    f"PYTHON={explicit_wrapper}",
+                    "status",
+                ],
+                clean_env,
+            ),
+            (["./init.sh"], clean_env),
+            (
+                ["./init.sh"],
+                {**clean_env, "PYTHON": str(explicit_wrapper)},
+            ),
+        ]
+        for command, env in invocations:
+            result = subprocess.run(
+                command,
+                cwd=self.project,
+                text=True,
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(
+                result.returncode,
+                0,
+                result.stdout + result.stderr,
+            )
+
+        selected = wrapper_log.read_text(encoding="utf-8").splitlines()
+        selected_paths = [
+            (
+                (self.project / value).resolve()
+                if not Path(value).is_absolute()
+                else Path(value).resolve()
+            )
+            for value in selected
+        ]
+        self.assertEqual(
+            selected_paths,
+            [
+                venv_wrapper.resolve(),
+                explicit_wrapper.resolve(),
+                venv_wrapper.resolve(),
+                venv_wrapper.resolve(),
+                explicit_wrapper.resolve(),
+                explicit_wrapper.resolve(),
+            ],
+        )
+
     def test_source_capture_fetches_and_hashes_real_http_content(self):
         content = b"<html><body>official-like fixture</body></html>"
         config_path = self.project / "config" / "project.json"
@@ -904,7 +1497,7 @@ class CliIntegrationTests(unittest.TestCase):
                 "--publisher",
                 "集成测试服务器",
                 "--kind",
-                "secondary",
+                "local",
                 "--url",
                 url,
                 "--claim",
@@ -1099,6 +1692,289 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("不能用 --local-path 代替快照", result.stderr)
 
+    def test_official_and_local_sources_reject_url_credentials(self):
+        before = self.read_jsonl("data/sources.jsonl")
+        cases = (
+            (
+                "official",
+                (
+                    "https://records.example.org/source"
+                    "?year=2027&access_token=LEAK_OFFICIAL_123"
+                ),
+                "access_token",
+                "LEAK_OFFICIAL_123",
+            ),
+            (
+                "local",
+                (
+                    "https://example.org/source"
+                    "#refreshToken=LEAK_LOCAL_123"
+                ),
+                "refreshToken",
+                "LEAK_LOCAL_123",
+            ),
+        )
+        for kind, url, key, secret in cases:
+            with self.subTest(kind=kind):
+                result = self.run_cli(
+                    "source-add",
+                    "--title",
+                    "含凭据的 URL",
+                    "--publisher",
+                    "待核验",
+                    "--kind",
+                    kind,
+                    "--url",
+                    url,
+                    "--claim",
+                    "不应被接受",
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(key, result.stderr)
+                self.assertNotIn(secret, result.stderr)
+                self.assertEqual(
+                    self.read_jsonl("data/sources.jsonl"),
+                    before,
+                )
+
+    def test_secondary_source_registration_rejects_local_path_immediately(self):
+        before = self.read_jsonl("data/sources.jsonl")
+        cases = (
+            (
+                "docs/QUALITY.md",
+                (),
+            ),
+            (
+                "",
+                ("--url", "https://example.com/public/post/42"),
+            ),
+        )
+        for local_path, extra in cases:
+            with self.subTest(local_path=repr(local_path)):
+                result = self.run_cli(
+                    "source-add",
+                    "--title",
+                    "错误的二手本地来源",
+                    "--publisher",
+                    "测试账号",
+                    "--kind",
+                    "secondary",
+                    *extra,
+                    "--local-path",
+                    local_path,
+                    "--claim",
+                    "不应被接受",
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(
+                    "secondary 来源不能使用 --local-path",
+                    result.stderr,
+                )
+                self.assertEqual(self.read_jsonl("data/sources.jsonl"), before)
+
+    def test_secondary_source_registration_enforces_stable_public_urls(self):
+        invalid_urls = (
+            "https://example.com/post?share_token=secret",
+            "https://example.com/post#comments",
+            "https://example.com/post?refresh_token=secret",
+            "https://example.com/post?client_secret=secret",
+            "https://example.com/post?api_key=secret",
+            "https://example.com/post?foo=1;token=secret",
+            "http://example.com/post",
+            "https://localhost/post",
+            "https://10.0.0.1/post",
+        )
+        before = self.read_jsonl("data/sources.jsonl")
+        for url in invalid_urls:
+            with self.subTest(url=url):
+                result = self.run_cli(
+                    "source-add",
+                    "--title",
+                    "不稳定二手 URL",
+                    "--publisher",
+                    "测试账号",
+                    "--kind",
+                    "secondary",
+                    "--url",
+                    url,
+                    "--claim",
+                    "不应被接受",
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(self.read_jsonl("data/sources.jsonl"), before)
+
+    def test_private_secondary_url_cannot_advance_lifecycle(self):
+        private_url = "https://127.0.0.1/private-post"
+        rejected_add = self.run_cli(
+            "source-add",
+            "--title",
+            "私网二手来源",
+            "--publisher",
+            "测试账号",
+            "--kind",
+            "secondary",
+            "--url",
+            private_url,
+            "--claim",
+            "不应被接受",
+        )
+        self.assertEqual(rejected_add.returncode, 2)
+        self.assertIn("非全局可路由 IP", rejected_add.stderr)
+
+        public_url = "https://example.com/public/post/42"
+        added = self.run_cli(
+            "source-add",
+            "--title",
+            "公开二手来源",
+            "--publisher",
+            "测试账号",
+            "--kind",
+            "secondary",
+            "--url",
+            public_url,
+            "--claim",
+            "待核验",
+        )
+        self.assertEqual(added.returncode, 0, added.stderr)
+
+        rejected_attach = self.run_cli(
+            "source-attach",
+            "SRC-0003",
+            "--snapshot",
+            "snapshots/sources/2026-07-24_integration.html",
+            "--observed-url",
+            public_url,
+            "--observed-url",
+            private_url,
+        )
+        self.assertEqual(rejected_attach.returncode, 2)
+        self.assertIn("非全局可路由 IP", rejected_attach.stderr)
+
+        attached = self.run_cli(
+            "source-attach",
+            "SRC-0003",
+            "--snapshot",
+            "snapshots/sources/2026-07-24_integration.html",
+            "--observed-url",
+            public_url,
+        )
+        self.assertEqual(attached.returncode, 0, attached.stderr)
+        sources_path = self.project / "data" / "sources.jsonl"
+        sources = self.read_jsonl("data/sources.jsonl")
+        source = sources[-1]
+        source["url"] = private_url
+        source["final_url"] = private_url
+        source["redirect_chain"] = [private_url]
+        sources_path.write_text(
+            "".join(
+                json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                + "\n"
+                for item in sources
+            ),
+            encoding="utf-8",
+        )
+        rejected_verify = self.run_cli(
+            "source-verify",
+            "SRC-0003",
+            "--publisher",
+            "测试账号",
+            "--year",
+            "2027",
+            "--publication-note",
+            "页面未明示日期",
+            "--claim",
+            "不应核验私网 URL",
+        )
+        self.assertEqual(rejected_verify.returncode, 2)
+        self.assertIn("非全局可路由 IP", rejected_verify.stderr)
+        self.assertEqual(
+            self.read_jsonl("data/sources.jsonl")[-1]["status"],
+            "captured",
+        )
+
+    def test_secondary_source_verify_rejects_local_content_without_snapshot(self):
+        sources_path = self.project / "data" / "sources.jsonl"
+        sources = self.read_jsonl("data/sources.jsonl")
+        source = sources[0]
+        source["kind"] = "secondary"
+        source["url"] = "https://example.com/public/post/42"
+        source["final_url"] = source["url"]
+        source["redirect_chain"] = [source["url"]]
+        sources_path.write_text(
+            "".join(
+                json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                + "\n"
+                for item in sources
+            ),
+            encoding="utf-8",
+        )
+
+        result = self.run_cli(
+            "source-verify",
+            source["id"],
+            "--publisher",
+            "测试账号",
+            "--year",
+            "2027",
+            "--publication-note",
+            "页面未明示日期",
+            "--claim",
+            "不应通过本地文件核验",
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("secondary 来源必须先附加或抓取快照", result.stderr)
+
+    def test_secondary_attach_rejects_unsafe_final_and_intermediate_urls(self):
+        original_url = "https://example.com/public/post/42"
+        added = self.run_cli(
+            "source-add",
+            "--title",
+            "稳定公开内容",
+            "--publisher",
+            "测试账号",
+            "--kind",
+            "secondary",
+            "--url",
+            original_url,
+            "--claim",
+            "等待核验",
+        )
+        self.assertEqual(added.returncode, 0, added.stderr)
+
+        invalid_final = self.run_cli(
+            "source-attach",
+            "SRC-0003",
+            "--snapshot",
+            "snapshots/sources/2026-07-24_integration.html",
+            "--observed-url",
+            original_url,
+            "--observed-url",
+            "https://example.com/public/post/43?token=secret",
+        )
+        self.assertEqual(invalid_final.returncode, 2)
+        self.assertIn("token", invalid_final.stderr)
+
+        invalid_intermediate = self.run_cli(
+            "source-attach",
+            "SRC-0003",
+            "--snapshot",
+            "snapshots/sources/2026-07-24_integration.html",
+            "--observed-url",
+            original_url,
+            "--observed-url",
+            "https://example.com/redirect?utm_source=search",
+            "--observed-url",
+            "https://example.com/public/post/43",
+        )
+        self.assertEqual(invalid_intermediate.returncode, 2)
+        self.assertIn("utm_source", invalid_intermediate.stderr)
+
+        source = self.read_jsonl("data/sources.jsonl")[-1]
+        self.assertEqual(source["status"], "registered")
+        self.assertIsNone(source["final_url"])
+        self.assertEqual(source["redirect_chain"], [])
+        self.assertIsNone(source["snapshot_path"])
+
     def test_git_readiness_rejects_repository_without_head(self):
         subprocess.run(
             ["git", "init", "-q"],
@@ -1180,6 +2056,30 @@ class CliIntegrationTests(unittest.TestCase):
         )
         new_module = self.project / "scripts" / "harnesslib" / "future.py"
         new_module.write_text("VALUE = 1\n", encoding="utf-8")
+
+        reported = self.run_cli("report")
+        self.assertEqual(reported.returncode, 0, reported.stdout + reported.stderr)
+        content_check = self.run_cli("check", "--profile", "local")
+        self.assertEqual(
+            content_check.returncode,
+            0,
+            content_check.stdout + content_check.stderr,
+        )
+
+        worktree_gate = subprocess.run(
+            ["make", "-n", "quality-worktree"],
+            cwd=self.project,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(
+            worktree_gate.returncode,
+            0,
+            worktree_gate.stdout + worktree_gate.stderr,
+        )
+        self.assertNotIn("git-readiness", worktree_gate.stdout)
+
         result = self.run_cli("git-readiness")
         self.assertEqual(result.returncode, 1)
         self.assertIn("future.py", result.stdout)
@@ -1188,7 +2088,10 @@ class CliIntegrationTests(unittest.TestCase):
     def test_public_projection_detects_and_idempotently_syncs_drift(self):
         target, env = self.prepare_public_projection_pair()
 
-        checked = self.run_cli("public-projection-check", env=env)
+        checked = self.run_projection_command(
+            "public-projection-check",
+            env=env,
+        )
         self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
         self.assertIn("+ .coveragerc", checked.stdout)
         self.assertIn(
@@ -1204,7 +2107,10 @@ class CliIntegrationTests(unittest.TestCase):
             checked.stdout,
         )
 
-        synced = self.run_cli("public-projection-sync", env=env)
+        synced = self.run_projection_command(
+            "public-projection-sync",
+            env=env,
+        )
         self.assertEqual(synced.returncode, 0, synced.stdout + synced.stderr)
         self.assertFalse(
             (target / ".github" / "workflows" / "obsolete.yml").exists()
@@ -1222,7 +2128,10 @@ class CliIntegrationTests(unittest.TestCase):
                 (self.project / raw_path).stat().st_mode & 0o111,
             )
 
-        repeated = self.run_cli("public-projection-sync", env=env)
+        repeated = self.run_projection_command(
+            "public-projection-sync",
+            env=env,
+        )
         self.assertEqual(
             repeated.returncode,
             0,
@@ -1232,13 +2141,19 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_public_projection_rejects_wrong_project_marker(self):
         _, env = self.prepare_public_projection_pair(wrong_marker=True)
-        result = self.run_cli("public-projection-check", env=env)
+        result = self.run_projection_command(
+            "public-projection-check",
+            env=env,
+        )
         self.assertEqual(result.returncode, 2)
         self.assertIn("project marker 不匹配", result.stderr)
 
     def test_public_projection_rejects_forbidden_term(self):
         _, env = self.prepare_public_projection_pair(leak=True)
-        result = self.run_cli("public-projection-check", env=env)
+        result = self.run_projection_command(
+            "public-projection-check",
+            env=env,
+        )
         self.assertEqual(result.returncode, 2)
         self.assertIn("公开投影泄漏扫描失败", result.stderr)
         self.assertIn("README.md", result.stderr)

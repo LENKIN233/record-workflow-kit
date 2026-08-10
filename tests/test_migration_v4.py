@@ -24,8 +24,11 @@ class MigrationV4Tests(unittest.TestCase):
                 "__pycache__",
                 ".coverage",
                 ".coverage.*",
+                "snapshots",
+                "tmp",
             ),
         )
+        (self.project / "snapshots" / "sources").mkdir(parents=True)
         self._configure_hermetic_fixture()
         self._downgrade_empty_project()
 
@@ -144,6 +147,8 @@ class MigrationV4Tests(unittest.TestCase):
                 }
             ],
         )
+        self._write_jsonl("data/tasks.jsonl", [])
+        self._write_jsonl("data/study_logs.jsonl", [])
 
     def _downgrade_empty_project(self):
         config = self._read_json("config/project.json")
@@ -241,7 +246,7 @@ class MigrationV4Tests(unittest.TestCase):
         programs = self._read_json("data/programs.json")
         programs["programs"] = [
             {
-                "code": "070101",
+                "code": "990101",
                 "applicable_year": 2027,
                 "source_ids": ["SRC-0001"],
             }
@@ -253,7 +258,7 @@ class MigrationV4Tests(unittest.TestCase):
 
         migrated = self._run()
         self.assertEqual(migrated.returncode, 2)
-        self.assertIn("缺少 070101/2027", migrated.stdout)
+        self.assertIn("缺少 990101/2027", migrated.stdout)
         self.assertEqual(
             (self.project / "config" / "project.json").read_bytes(),
             before_config,
@@ -302,7 +307,7 @@ class MigrationV4Tests(unittest.TestCase):
         sources.append(source)
         self._write_jsonl("data/sources.jsonl", sources)
         program = {
-            "code": "070101",
+            "code": "990101",
             "name": "基础模块",
             "institution": "示例研究机构",
             "research_directions": ["方向甲"],
@@ -323,7 +328,7 @@ class MigrationV4Tests(unittest.TestCase):
         programs["last_verified_at"] = program["verified_at"]
         self._write_json("data/programs.json", programs)
         evidence_map = {
-            "070101/2027": {
+            "990101/2027": {
                 field: [
                     {
                         "source_id": "SRC-9001",
@@ -415,14 +420,14 @@ class MigrationV4Tests(unittest.TestCase):
         programs = self._read_json("data/programs.json")
         programs["programs"] = [
             {
-                "code": "070101",
+                "code": "990101",
                 "applicable_year": 2027,
                 "source_ids": ["SRC-0001", "SRC-0001", 42],
             }
         ]
         self._write_json("data/programs.json", programs)
         evidence_map = {
-            "070101/2027": {
+            "990101/2027": {
                 field: [
                     {
                         "source_id": "SRC-0001",

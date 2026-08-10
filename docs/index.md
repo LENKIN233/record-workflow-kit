@@ -9,7 +9,8 @@
 3. [OPERATING_MODEL.md](OPERATING_MODEL.md)：一次调研从开始到交接的状态机。
 4. [ARCHITECTURE.md](ARCHITECTURE.md)：Harness 模块边界与依赖方向。
 5. [QUALITY.md](QUALITY.md)：完成标准与机械质量门禁。
-6. [DATA_MODEL.md](DATA_MODEL.md)：任务、来源、实体和学习日志字段定义。
+6. [DATA_MODEL.md](DATA_MODEL.md)：schema v5 的任务、来源、考纲原子、实体和
+   结构化学习记录合同。
 7. [SECURITY.md](SECURITY.md)：网络取证、路径、凭据与信任边界。
 
 ## 执行与复盘
@@ -20,6 +21,7 @@
 - [exec-plans/completed/0002-production-harness.md](exec-plans/completed/0002-production-harness.md)：已完成的生产级 harness 迭代计划。
 - `exec-plans/completed/`：完成后的计划与决策历史。
 - [reviews/2026-07-24-production-harness-review.md](reviews/2026-07-24-production-harness-review.md)：v0.4 复审、缺口关闭矩阵和剩余边界。
+- [reviews/2026-08-10-v0.6-fixture-migration-review.md](reviews/2026-08-10-v0.6-fixture-migration-review.md)：v0.6/schema v5 合成 fixture 迁移边界与验收记录。
 
 ## 领域结论
 

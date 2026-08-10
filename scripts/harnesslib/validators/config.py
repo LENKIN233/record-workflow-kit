@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..core import (
     CONFIG_PATH,
     HARNESS_VERSION,
+    SCHEMA_VERSION,
     HarnessError,
     normalized_exact_host,
     parse_date,
@@ -57,6 +58,7 @@ PUBLIC_PROJECTION_FIXTURE_FIELDS = frozenset({"mode"})
 PUBLIC_ENGINE_TOP_LEVEL = frozenset(
     {
         ".coveragerc",
+        ".gitattributes",
         ".github",
         ".gitignore",
         "Makefile",
@@ -94,8 +96,11 @@ def project_config_validation_errors(config: Any) -> list[str]:
         PROJECT_CONFIG_FIELDS,
         CONFIG_PATH,
     )
-    if config.get("schema_version") != 4:
-        errors.append("config/project.json schema_version 必须为 4")
+    if config.get("schema_version") != SCHEMA_VERSION:
+        errors.append(
+            "config/project.json schema_version "
+            f"必须为 {SCHEMA_VERSION}"
+        )
     for field in (
         "harness_version",
         "project",

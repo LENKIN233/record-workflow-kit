@@ -1,0 +1,3 @@
+# Captured source evidence is byte-preserved and may contain upstream CRLF or
+# trailing whitespace. Keep source-code whitespace checks enabled elsewhere.
+snapshots/sources/** -text -whitespace

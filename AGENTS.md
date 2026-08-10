@@ -24,11 +24,16 @@
 
 ## 完成与交接
 
-1. 对照每个 `AC-*` 自检，并用 `task-criterion-pass` 将证据绑定到具体验收条件。
-2. 只有全部验收条件均为 `passed` 后才运行 `task-done`；重开会清空旧证据。
-3. 更新 `CURRENT.md` 中的决策、风险或阻塞项。
-4. 运行 `make report && make quality`。
-5. 检查 diff，说明完成内容、验证结果和剩余风险。除非用户明确要求，不自动提交。
+1. 对照每个 `AC-*` 自检，并用 `task-criterion-pass` 将来源/文件证据或冻结的
+   结构化记录证据绑定到具体验收条件。
+2. 更新 `CURRENT.md` 中不能由台账生成的决策、风险或阻塞项。
+3. 任务仍为 `in_progress` 时运行 `make quality-worktree`；失败时不得关闭任务。
+4. 内容门禁通过且全部验收条件均为 `passed` 后，才运行 `task-done`；重开会
+   清空旧证据。
+5. 运行 `make quality-local` 重验关闭状态并检查 Git 路径历史基线。若只有
+   readiness 失败，单独报告未进入 `HEAD` 的路径，不把它冒充内容失败。
+6. 检查 diff，说明内容门禁、路径基线、未提交修改和剩余风险。除非用户明确
+   要求，不自动提交。
 
 ## 关键命令
 
@@ -39,5 +44,7 @@ python3 scripts/harness.py task-list
 python3 scripts/harness.py source-list
 python3 scripts/harness.py git-readiness
 make report
+make quality-worktree
+make quality-local
 make quality
 ```

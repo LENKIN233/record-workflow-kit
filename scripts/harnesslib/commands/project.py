@@ -12,12 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ..core import (
+    ADMISSION_MONITORING_PATH,
+    LEARNING_RECORDS_PATH,
     PROGRAMS_PATH,
     ROOT,
     SOURCES_PATH,
     STUDY_LOGS_PATH,
     TASKS_PATH,
     HarnessError,
+    admission_monitoring_enabled,
     atomic_write_text,
     file_lock,
     format_table,
@@ -38,7 +41,9 @@ from ..domain import (
     write_status_report,
 )
 from ..validation import (
+    annual_material_status,
     collect_validation_errors,
+    derive_monitor_status,
     external_source_reference_ids,
 )
 
@@ -82,7 +87,13 @@ def command_status(_: argparse.Namespace) -> None:
         tasks = load_jsonl(TASKS_PATH)
         sources = load_jsonl(SOURCES_PATH)
         logs = load_jsonl(STUDY_LOGS_PATH)
+        learning_records = load_jsonl(LEARNING_RECORDS_PATH)
         programs = load_json(PROGRAMS_PATH)
+        monitoring = (
+            load_json(ADMISSION_MONITORING_PATH)
+            if admission_monitoring_enabled(config)
+            else None
+        )
     task_map = {task.get("id"): task for task in tasks}
     open_tasks = [task for task in tasks if task.get("status") != "done"]
     overdue = [
@@ -109,7 +120,6 @@ def command_status(_: argparse.Namespace) -> None:
         for program in programs.get("programs", [])
         if program.get("verification_status") == "withdrawn"
     ]
-
     print(config["project"])
     print(
         f"目标：{cycle['initial_exam_year']} 年底阶段一 / "
@@ -129,7 +139,22 @@ def command_status(_: argparse.Namespace) -> None:
         f"往年基线 {len(baseline_programs)} / "
         f"已撤销 {len(withdrawn_programs)}"
     )
+    if monitoring is not None:
+        monitor_rows = derive_monitor_status(monitoring, today())
+        due_count = sum(
+            row.get("due_status") == "due" for row in monitor_rows.values()
+        )
+        overdue_count = sum(
+            row.get("due_status") == "overdue"
+            for row in monitor_rows.values()
+        )
+        print(
+            "正式招生材料门："
+            f"{annual_material_status(monitoring, today())}"
+            f"（due {due_count} / overdue {overdue_count}）"
+        )
     print(f"本周学习：{week_minutes} 分钟 / {week_minutes / 60:.1f} 小时")
+    print(f"结构化学习记录：{len(learning_records)} 条")
     print()
 
     rows = []
@@ -193,6 +218,7 @@ def command_check(args: argparse.Namespace) -> None:
             sources = load_jsonl(SOURCES_PATH)
             source_count = len(sources)
             log_count = len(load_jsonl(STUDY_LOGS_PATH))
+            learning_record_count = len(load_jsonl(LEARNING_RECORDS_PATH))
             program_count = len(load_json(PROGRAMS_PATH)["programs"])
             external_count = len(external_source_reference_ids(sources))
     if errors:
@@ -202,7 +228,8 @@ def command_check(args: argparse.Namespace) -> None:
         raise SystemExit(1)
     print(
         f"检查通过：{task_count} 个任务，{source_count} 条来源，"
-        f"{log_count} 条学习记录，{program_count} 个实体。"
+        f"{log_count} 条时长日志，{learning_record_count} 条结构化学习记录，"
+        f"{program_count} 个实体。"
     )
     if profile == "remote":
         print(

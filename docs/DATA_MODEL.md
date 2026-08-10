@@ -1,26 +1,32 @@
 # 数据模型
 
-结构化台账采用 UTF-8 JSON/JSONL，当前 schema 为 v4。JSONL 文件每行一个完整对象；写入由 `scripts/harness.py` 加锁并原子替换，避免半写入。所有对象都采用精确字段合同：缺字段和未知字段都会失败，拼写错误不能被静默接受。
+结构化台账采用 UTF-8 JSON/JSONL，当前事务合同为 schema v5。JSONL 每行是一个
+完整对象；由 Harness CLI 管理的写入持有仓库锁并使用同目录原子替换。所有对象
+都采用精确字段合同：缺字段和未知字段都会失败，拼写错误不能被静默接受。
+
+公开仓只包含合成 fixture。字段结构、状态机和校验行为是真实的，机构、模块、
+来源、路径和过程记录均不代表现实项目。
+
+## `config/project.json`
+
+配置必须同时声明 `schema_version: 5` 与 `harness_version: "0.6.0"`。目标周期、
+目标模块、研究分类、官方发布主体、官方域名、相邻资料目录、抓取限制和时区都只
+从这里读取。公开发行物的 `public_projection` 精确为：
+
+```json
+{"mode": "fixture"}
+```
+
+fixture 不能声明作者源目标、远端、engine allowlist 或禁词；这些字段只属于维护
+共享 engine 的 source 仓。
 
 ## `data/tasks.jsonl`
 
-必填字段：
+任务精确包含稳定 ID、标题、分类、截止日、优先级、状态、验收条件、聚合证据、
+依赖、阻塞原因和三个生命周期时间。状态固定为 `pending`、`in_progress`、
+`blocked`、`done`，同一时间最多一个任务为 `in_progress`。
 
-| 字段 | 含义 |
-|---|---|
-| `id` | `TASK-0001` 形式的稳定编号 |
-| `title` | 可执行、单一目标的任务名 |
-| `category` | 记录政策、实体与负责人、阶段一、阶段二、结果数据或学习 |
-| `due` | 可为空的 `YYYY-MM-DD` 截止日期 |
-| `priority` | `high`、`medium`、`low` |
-| `status` | `pending`、`in_progress`、`blocked`、`done` |
-| `acceptance_criteria` | 至少一个带稳定 ID、状态、证据和通过时间的验收对象 |
-| `evidence` | 从各验收对象聚合生成的来源编号或仓库相对文件路径 |
-| `blocked_by` | 前置任务编号列表 |
-
-状态相关字段：`block_reason`、`created_at`、`started_at`、`completed_at`。
-
-单条验收对象格式：
+单条验收条件格式：
 
 ```json
 {
@@ -28,114 +34,151 @@
   "description": "登记官方记录目录来源",
   "status": "pending",
   "evidence": [],
+  "record_evidence": [],
   "passed_at": null
 }
 ```
 
-只有 `pending` 和 `passed` 两种状态。`passed` 必须有有效证据和带时区时间；阻塞后 `task-resume` 保留本轮证据，已完成任务被 `task-reopen` 时所有验收对象及顶层聚合证据一并清空。
+`evidence` 只接受已核验来源 ID 或存在的仓库相对文件；`record_evidence` 只接受
+满足状态要求的冻结学习记录 ID：`ATT-*`、已完成的 `RET-*` 或 complete 的
+`RCL-*`。两类证据使用不同解析规则，记录 ID 不会落入路径解析。`passed` 至少
+需要一类有效证据和带时区的 `passed_at`；研究任务仍必须有已核验官方来源和
+对应 `research/<category>/` 产出。
+
+`task-resume` 保留同一次受阻执行已经通过的验收条件；`task-reopen` 会同时清空
+两类逐项证据、通过时间和顶层聚合证据，避免新一轮任务复用旧结论。
 
 ## `data/sources.jsonl`
 
-| 字段 | 含义 |
-|---|---|
-| `id` | `SRC-0001` 形式的稳定编号 |
-| `title` | 页面或文件标题 |
-| `publisher` | 发布主体，不能用网站域名代替机构名 |
-| `kind` | `official`、`secondary`、`local` |
-| `url` / `local_path` | 至少一个存在 |
-| `final_url` | 网络取证实际到达的最终 URL |
-| `redirect_chain` | 从原始 URL 到最终 URL 的完整已观察链；本地文件为空数组 |
-| `snapshot_path` | 仓库内不可覆盖的本地快照 |
-| `published_at` | 已知时使用 `YYYY-MM-DD` |
-| `publication_note` | 无法确定发布日期时的明确说明 |
-| `applicable_year` | 所支持的适用年份 |
-| `checked_at` | 最近人工核验日期 |
-| `captured_at` / `verified_at` | 取证和语义核验的带时区时间 |
-| `content_type` / `content_length` | 已保存内容的类型和字节数 |
-| `sha256` | 本地文件或快照内容哈希 |
-| `claim` | 该来源实际支持的具体结论 |
-| `status` | `registered`、`captured`、`verified`、`superseded`、`conflict` |
-| `status_reason` / `status_changed_at` | 冲突或淘汰原因，以及最近状态变更时间 |
+来源记录包含 ID、标题、发布主体、类型、原始/最终 URL、完整已观察跳转链、唯一
+内容指针、发布日期说明、适用年份、核验时间、内容元数据、SHA-256、具体 claim
+和状态生命周期。类型为 `official`、`secondary` 或 `local`；状态为
+`registered`、`captured`、`verified`、`superseded` 或 `conflict`。
 
-正常状态路径为 `registered → captured → verified`。`source-add` 不能直接生成 `verified`；官方来源必须具有白名单内原始 URL、未跳出白名单的最终 URL、快照、内容哈希、官方发布主体、适用年份，以及 `published_at` 或 `publication_note`。
+正常状态路径为 `registered → captured → verified`。官方来源必须从白名单原始
+URL 开始，保存不可变快照和完整跳转链，并同时满足内容哈希、官方发布主体、适用
+年份以及发布日期或明确的日期说明。`verified` 表示快照与 claim 已人工复核，
+不表示程序自动证明自然语言事实。
 
-网络来源在 `registered` 状态时 `redirect_chain` 为空；完成抓取或人工附加快照后，首项必须等于 `url`，末项必须等于 `final_url`，最多记录 5 次重定向。链中每个官方 URL 都必须仍在官方域名范围内。重复跳转会保留，便于审计真实响应行为。
+`local_path` 与 `snapshot_path` 互斥，哈希只对应唯一内容文件。`secondary` 禁止
+使用 `local_path`，进入可信历史状态时必须保留公开稳定 URL 和仓库快照；它只能
+证明“某公开页面曾表达该内容”，不能单独证明官方规则。
 
-`local_path` 与 `snapshot_path` 是互斥的取证内容指针，哈希只对应其中唯一一个文件。官方来源不能用普通 `local_path` 绕过快照链：先登记原始 URL，再用 `source-capture` 或 `source-attach` 生成或关联 `snapshots/` 下的不可变证据。人工附加必须按请求顺序重复传入 `--observed-url`；只知道最终 URL 而不知道中间跳转时，不能伪装成完整观察链。
+普通网络来源保留实际观察到的完整跳转链。secondary URL 使用更严格的稳定公开
+HTTPS 合同：禁止本地/特殊用途主机、fragment、凭据和跟踪参数；需要去敏的外部
+采集必须先审查原链，再把逐跳 canonical URL 交给 `source-attach`，不能伪造未
+观察到的中间跳转。
 
-`applicable_year` 不得晚于当前项目的目标适用年份；进入下一流程周期前应先显式更新项目配置和相关基线，而不是把未来周期材料混入当前台账。
+`applicable_year` 最多可以是当前目标年加一，只用于在当前周期仍有效时隔离预
+登记下一周期材料；它不会自动改变当前目标或把未核验材料升级为有效结论。
+`superseded` 只能来自曾经 `verified` 的来源且不可逆；`conflict` 不能作为可信
+任务或实体证据。
 
-`source-mark` 是进入 `conflict` 或 `superseded` 的唯一命令，并强制记录原因。只有已有取证内容的来源可以标记冲突，重新执行 `source-verify` 可以在复核后恢复可信状态。`superseded` 仍可证明对应旧年度的历史任务或往年实体基线，但不能支撑目标年度 `confirmed_current` 实体；它只能来自曾经 verified 的来源且不可逆。`conflict` 不能作为可信证据。
+公开 fixture 的两条合成来源保持 `registered`，只为静态考纲原子提供可定位的
+合成出处。它们不构成现实证据，严格来源审计因此可以继续报告未闭环。
+
+## `data/syllabus_atoms.jsonl`
+
+考纲原子是静态、经代码评审变更的合成 fixture。每条记录精确包含：
+
+- `id`、`subject_code`、`subject_name`；
+- `module_id`、`module_name`；
+- `source_id`、升序且不重复的正整数 `official_pages`、
+  `official_locator`；
+- `title`；
+- `primary_unit` 与非空 `reinforcement_units`。
+
+`primary_unit` 和强化单元只能使用 `U1`—`U16`，主单元不能在强化单元中重复。
+原子 ID 必须唯一，文件至少包含一条记录。公开 fixture 为模块甲、模块乙各保留
+一条最小原子，足以验证合同但不声称覆盖任何现实考纲。
+
+## `data/learning_records.jsonl`
+
+结构化学习过程采用单一追加式台账，记录类型固定为：
+
+- `run`：诊断、整套或练习运行及其冻结范围；
+- `attempt`：单题作答、用时、资源暴露、等级、错因和 atom 证据；
+- `cycle`：从原始作答冻结的 D+1、D+3、D+7 复测义务；
+- `retest`：到期复测的 completed 或 missing 结果；
+- `recall`：独立回忆结果；
+- `review`：对已有证据的追加式独立复核。
+
+每种类型有独立 ID 前缀与精确字段集合。校验器拒绝未选题作答、未冻结运行、
+重叠的连续作答区间、提前复测、迟做覆盖 missing 分母、未来时间以及未知字段。
+状态报告只按显式 `as_of` 从原始记录与考纲原子派生 N/R/E/S、复测义务和错因
+原始计数，不产生能力分数或结果预测。公开 fixture 的该文件为空。
 
 ## `data/programs.json`
 
-每个经官方目录确认的实体至少应包含：
+顶层精确包含 schema、目标年份、机构信息、最近核验时间、实体数组、说明和
+`admission_lifecycle`。每个实体记录代码、名称、机构、方向、完整项目、适用年份、
+核验状态、四类字段证据、创建/核验时间及可空撤销字段。
 
-- `code`
-- `name`
-- `institution`
-- `research_directions`
-- `exam_subjects`（完整项目代码与名称）
-- `applicable_year`
-- `verification_status`（目标年度为 `confirmed_current`，往年为 `baseline_previous`，目录撤销后为 `withdrawn`）
-- `field_evidence`
-- `verified_at`
-- `created_at`
-- `withdrawal_reason` / `withdrawn_at`（仅 `withdrawn` 状态填写）
+`field_evidence` 必须分别保存 identity、research_directions、exam_subjects、
+verification_status 的 `source_id + locator` 数组。整体来源编号不能替代具体字段
+定位；活动状态和适用年份必须一致。
 
-`field_evidence` 必须且只能包含四类字段证据，每类至少一条：
+schema v5 的生命周期子文档使用 `artifact_schema_version: 1`。公开 fixture 的
+创世状态固定为：
 
 ```json
 {
-  "identity": [
-    {"source_id": "SRC-0003", "locator": "记录目录中 070101 条目"}
-  ],
-  "research_directions": [
-    {"source_id": "SRC-0003", "locator": "070101 条目的研究方向栏"}
-  ],
-  "exam_subjects": [
-    {"source_id": "SRC-0003", "locator": "070101 条目的阶段一项目栏"}
-  ],
-  "verification_status": [
-    {"source_id": "SRC-0003", "locator": "2027 年目录中的在招条目"}
-  ]
+  "artifact_schema_version": 1,
+  "batch_count": 0,
+  "last_batch_id": null,
+  "head_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "batches": []
 }
 ```
 
-实体只能经 `program-add`、`program-update` 或 `program-retire` 原子写入。新增和更新通过可重复的
-`--evidence FIELD=SRC-ID@来源定位` 传入四类证据；来源集合从字段证据派生，不再维护容易漂移的整体 `source_ids`。更新会保留首次 `created_at`，并刷新核验时间、完整项目和字段出处；它也能在官方目录恢复记录后将 `withdrawn` 记录恢复为对应年度的活动状态。
+非空生命周期批次冻结目录应用动作、年度、来源定位、状态转换、完整投影摘要和
+前序摘要。哈希链用于发现单文件中的意外改写，不是签名；能够修改文件的人也能
+重算摘要，恶意改史防护仍依赖 Git 历史。公开 fixture 不承载机构专属年度监测
+数据，因此生命周期从空状态开始。
 
-撤销通过 `--evidence SRC-ID@来源定位` 替换 `verification_status` 证据，并必须使用至少一个同年度 `verified` 官方来源；身份、方向和项目的既有历史证据保留。只有字段非空、完整项目同时包含模块甲和模块乙、所有字段证据可信且年度一致时才能进入。未来年份被拒绝；只有目标年度的 `confirmed_current` 计入“已确认实体”。
+## `data/study_logs.jsonl`
+
+轻量学习日志记录日期、模块、分钟数、主题、补充说明和创建时间。未来日期会被
+CLI 与校验器同时拒绝；本周统计限定在本周一到明确的报告日期。它与结构化学习
+过程台账职责不同，不能互相替代。
 
 ## Schema 迁移
 
-迁移不会在启动或读取时隐式发生。v3 仓库必须显式执行：
+迁移不会在启动、读取、`doctor` 或 `check` 中隐式发生。历史 v3 数据先运行：
 
 ```bash
 python3 scripts/migrate_v3_to_v4.py
 ```
 
-空实体台账可直接迁移；非空台账必须提供 `--evidence-map`，以
-`实体代码/适用年份` 为键逐实体补齐四类真实定位。若 v3 已有取证后的网络
-来源，还必须用 `--redirect-chain-map` 按 `SRC-ID` 给出当时实际观察到的完整
-URL 数组；迁移不会用两个端点伪造中间跳转。
+当前 v4→v5 使用：
 
-迁移先保存原始/目标哈希和备份，再按 sources、programs、config 的顺序原子
-替换；apply、校验、状态报告与 complete 标记始终持有同一仓库锁。重复执行会
-确认已完成或续跑部分写入；完成后发生的合法 v4 写入不会被误判为迁移冲突。
-未完成迁移中，任一文件既不匹配迁移前也不匹配迁移后哈希时会停止，不覆盖
-人工修改。迁移状态保存在被 Git 忽略的
-`.harness-migrations/v3-to-v4/`。
+```bash
+python3 scripts/migrate_v4_to_v5.py \
+  --syllabus-atoms path/to/syllabus-atoms.jsonl
+```
 
-## `data/study_logs.jsonl`
+如果 v4 仓已经有完全相同且合法的 `data/syllabus_atoms.jsonl`，可以省略显式
+输入。迁移会：
 
-每条记录必须包含日期、项目、分钟数、主题、字符串类型的补充说明和创建时间。未来日期会被 CLI 与校验器同时拒绝。本周统计限定在本周一至今天，CLI 和生成报告共享同一计算函数。
+1. 原样保留 `study_logs.jsonl`；
+2. 新建空 `learning_records.jsonl`；
+3. 规范化并保留非空考纲原子；
+4. 为每个验收条件加入空 `record_evidence`；
+5. 将实体台账升到 v5 并初始化空生命周期；
+6. 最后切换配置为 schema 5、Harness 0.6.0。
+
+fixture 模式不需要年度监测种子。迁移在 `.harness-migrations/v4-to-v5/` 保存
+原始/目标哈希、原字节备份、apply 顺序和状态；任一当前文件既不匹配迁移前也不
+匹配迁移后哈希时停止，不覆盖人工修改。校验或状态报告失败会恢复原始权威文件，
+重复执行只确认完成状态或安全续跑。
 
 ## 路径和边界
 
 - 数据中的路径必须是相对路径。
 - 允许引用仓库内文件，以及配置明确列出的 `../模块甲`、`../模块乙`。
-- 不接受任意绝对路径或逃逸到其他目录。
-- 快照只能位于 `snapshots/`。
+- 不接受任意绝对路径、路径逃逸或借助符号链接越过允许根目录。
+- 快照只能位于 `snapshots/`，已有文件不得覆盖。
 
-网络抓取的最大内容、超时和私网主机精确白名单由 `config/project.json` 的 `source_capture_*` 字段控制。私网白名单默认为空，不接受通配符。
+网络抓取的最大内容、超时和私网测试主机精确白名单由
+`config/project.json` 的 `source_capture_*` 字段控制。白名单默认为空，不接受
+通配符、scheme、端口或路径。

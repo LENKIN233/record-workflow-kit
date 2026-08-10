@@ -19,6 +19,7 @@ from ..core import (
     project_config,
     relative,
     sha256_file,
+    validate_secondary_url,
     validate_url,
 )
 from ..domain import source_content_path
@@ -112,6 +113,8 @@ def source_validation_errors(
         kind = source.get("kind")
         if not isinstance(kind, str) or kind not in SOURCE_KINDS:
             errors.append(f"{identifier} 的来源类型无效")
+        if kind == "secondary" and source.get("local_path") is not None:
+            errors.append(f"{identifier} secondary 来源禁止使用 local_path")
         raw_status = source.get("status")
         if not isinstance(raw_status, str) or raw_status not in SOURCE_STATUSES:
             errors.append(f"{identifier} 的来源状态无效")
@@ -151,7 +154,10 @@ def source_validation_errors(
                 errors.append(f"{identifier} url 必须是字符串或 null")
             else:
                 try:
-                    validate_url(source["url"])
+                    if kind == "secondary":
+                        validate_secondary_url(source["url"])
+                    else:
+                        validate_url(source["url"])
                 except HarnessError as exc:
                     errors.append(f"{identifier} {exc}")
                 else:
@@ -167,7 +173,10 @@ def source_validation_errors(
                 errors.append(f"{identifier} final_url 必须是字符串或 null")
             else:
                 try:
-                    validate_url(source["final_url"])
+                    if kind == "secondary":
+                        validate_secondary_url(source["final_url"])
+                    else:
+                        validate_url(source["final_url"])
                 except HarnessError as exc:
                     errors.append(f"{identifier} final_url {exc}")
                 else:
@@ -195,7 +204,10 @@ def source_validation_errors(
                     )
                     continue
                 try:
-                    validate_url(redirect_url)
+                    if kind == "secondary":
+                        validate_secondary_url(redirect_url)
+                    else:
+                        validate_url(redirect_url)
                 except HarnessError as exc:
                     errors.append(
                         f"{identifier} redirect_chain 第 {redirect_index} 项 {exc}"
@@ -347,14 +359,24 @@ def source_validation_errors(
                 errors.append(f"{identifier} {status} 官方来源缺少原始 URL")
             if source.get("kind") == "official" and not source.get("snapshot_path"):
                 errors.append(f"{identifier} {status} 官方来源缺少快照")
+            if source.get("kind") == "secondary":
+                if not isinstance(source.get("url"), str) or not source["url"]:
+                    errors.append(
+                        f"{identifier} {status} secondary 来源缺少公开 URL"
+                    )
+                if not source.get("snapshot_path"):
+                    errors.append(
+                        f"{identifier} {status} secondary 来源缺少快照"
+                    )
         year = source.get("applicable_year")
         if year is not None and (
             not isinstance(year, int) or isinstance(year, bool) or year <= 0
         ):
             errors.append(f"{identifier} applicable_year 必须为正整数或 null")
-        elif isinstance(year, int) and year > target_year:
+        elif isinstance(year, int) and year > target_year + 1:
             errors.append(
-                f"{identifier} applicable_year 不能晚于目标年份 {target_year}"
+                f"{identifier} applicable_year 不能晚于下一目标年份 "
+                f"{target_year + 1}"
             )
         if not source.get("checked_at"):
             errors.append(f"{identifier} 缺少 checked_at")
